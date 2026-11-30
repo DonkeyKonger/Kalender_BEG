@@ -354,10 +354,26 @@ def test_downloads_share_expense_rules_and_load_overnight_only_boundary_days():
         )
         sheet = ET.fromstring(first.read("xl/worksheets/sheet1.xml"))
         other = ET.fromstring(all_workers.read("xl/worksheets/sheet2.xml"))
-        for ref in ("I10", "K10", "L10", "I11", "K11", "J12"):
-            assert sheet.find(f'.//m:c[@r="{ref}"]/m:is/m:t', ns).text == "x", ref
-        for ref in ("J10", "J11", "L11", "E11", "F11", "I12", "K12", "L12", "J14"):
-            assert len(sheet.find(f'.//m:c[@r="{ref}"]', ns)) == 0, ref
+        assert [
+            float(sheet.find(f'.//m:c[@r="E{row}"]/m:v', ns).text)
+            for row in range(10, 15)
+        ] == pytest.approx([8, 8, 1, 0, 0])
+        assert [
+            sheet.find(f'.//m:c[@r="F{row}"]/m:is/m:t', ns).text
+            for row in range(10, 15)
+        ] == ["MA", "–", "–", "–", "–"]
+        travel_markers = {
+            f"{column}{row}"
+            for row in range(10, 40)
+            for column in "IJKL"
+            if (
+                marker := sheet.find(
+                    f'.//m:c[@r="{column}{row}"]/m:is/m:t', ns
+                )
+            ) is not None
+            and marker.text == "x"
+        }
+        assert travel_markers == {"I10", "K10", "L10", "I11", "K11", "J12"}
         assert other.find('.//m:c[@r="J10"]/m:is/m:t', ns).text == "x"
         for ref in ("I10", "K10", "L10", "J11"):
             assert len(other.find(f'.//m:c[@r="{ref}"]', ns)) == 0
@@ -391,7 +407,7 @@ def test_month_boundary_export_loads_the_whole_week_but_keeps_each_months_hours_
         service = PayrollMonthExportService(db)
         admin = SimpleNamespace(role=UserRole.ADMIN, person_id=None)
         ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
-        for month, expected in [(9, {28: 720, 29: 660, 30: 660}), (10, {1: 300, 2: 270})]:
+        for month, expected in [(9, {28: 720, 29: 660, 30: 660}), (10, {1: 480, 2: 90})]:
             single = service.build_worker_export_from_live_data(
                 person_id=worker.id, year=2026, month=month, current_user=admin,
                 opening_balance_minutes=None, closing_balance_minutes=None,
@@ -413,6 +429,62 @@ def test_month_boundary_export_loads_the_whole_week_but_keeps_each_months_hours_
                         assert len(sheet.find(f'.//m:c[@r="{ref}"]', ns)) == 0
         db.expire_all()
         assert [item.work_minutes for item in entries] == [720, 660, 660, 570]
+
+
+def test_live_boundary_source_uses_adjacent_month_days_for_six_day_cutoff():
+    with database() as db:
+        worker = person(1, "Test", "Monteur")
+        site = Site(id=1, site_number="7282", name="Schulzentrum", city="Heide")
+        db.add_all([worker, site])
+        specifications = (
+            (date(2026, 9, 28), 900),
+            (date(2026, 9, 29), 300),
+            (date(2026, 9, 30), 900),
+            (date(2026, 10, 1), 570),
+            (date(2026, 10, 3), 300),
+            (date(2026, 10, 4), 240),
+        )
+        entries = [
+            entry(index, worker.id, site.id, work_date)
+            for index, (work_date, _minutes) in enumerate(specifications, start=1)
+        ]
+        for item, (_work_date, minutes) in zip(entries, specifications, strict=True):
+            item.work_minutes = minutes
+        db.add_all(entries)
+        db.commit()
+
+        service = PayrollMonthExportService(db)
+        admin = SimpleNamespace(role=UserRole.ADMIN, person_id=None)
+        namespace = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+        expected_by_month = {
+            9: {28: 900, 29: 300, 30: 900},
+            10: {1: 570, 3: 300, 4: 240},
+        }
+
+        for month, expected in expected_by_month.items():
+            content = service.build_worker_export_from_live_data(
+                person_id=worker.id,
+                year=2026,
+                month=month,
+                current_user=admin,
+                opening_balance_minutes=None,
+                closing_balance_minutes=None,
+            )
+            with ZipFile(BytesIO(content)) as workbook:
+                sheet = ET.fromstring(workbook.read("xl/worksheets/sheet1.xml"))
+            for day, minutes in expected.items():
+                value = sheet.find(f'.//m:c[@r="E{day + 9}"]/m:v', namespace)
+                assert float(value.text) * 1440 == pytest.approx(minutes)
+            assert float(sheet.find('.//m:c[@r="E41"]/m:v', namespace).text) * 1440 == (
+                pytest.approx(sum(expected.values()))
+            )
+            if month == 10:
+                assert sheet.find('.//m:c[@r="E11"]/m:v', namespace) is None
+
+        db.expire_all()
+        assert [item.work_minutes for item in entries] == [
+            minutes for _work_date, minutes in specifications
+        ]
 
 
 def database() -> Session:

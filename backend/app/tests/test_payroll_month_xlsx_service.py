@@ -17,6 +17,7 @@ from app.models.site import Site
 from app.models.work_time_entry import WorkTimeEntry
 from app.services.payroll_month_xlsx_service import (
     PAYROLL_MONTH_TEMPLATE_LAYOUT,
+    _build_actual_payroll_day,
     PayrollMonthSheet,
     build_payroll_month_plan,
     build_payroll_months_xlsx,
@@ -39,7 +40,7 @@ def test_normal_workday_uses_its_single_cost_center():
     site = make_site(1, "4711", "Rathaus", street="Markt", house_number="1", city="Achim")
     entry = make_entry(1, date(2026, 6, 8), "06:00", "15:00", site, break_minutes=30)
 
-    day = only_day([entry])
+    day = actual_day([entry])
 
     assert day.start_time == time(6, 0)
     assert day.end_time == time(15, 0)
@@ -60,7 +61,7 @@ def test_multiple_cost_centers_use_the_one_with_most_recorded_duration():
         make_entry(2, date(2026, 6, 8), "10:00", "15:00", longer),
     ]
 
-    day = only_day(entries)
+    day = actual_day(entries)
 
     assert day.commission_number == "2000"
     assert day.site_name == "Lang"
@@ -74,7 +75,7 @@ def test_original_site_fills_place_when_current_site_is_missing():
     entry.original_site_id = original_site.id
     entry.original_site = original_site
 
-    day = only_day([entry])
+    day = actual_day([entry])
 
     assert day.commission_number == "4711"
     assert day.site_place == "Jheringsfehn"
@@ -93,7 +94,7 @@ def test_assignment_site_fills_place_when_entry_has_no_direct_site():
         site=assignment_site,
     )
 
-    day = only_day([entry])
+    day = actual_day([entry])
 
     assert day.commission_number == "5822"
     assert day.site_place == "Bad Zwischenahn"
@@ -103,7 +104,7 @@ def test_legacy_manual_site_note_fills_place_without_a_site_link():
     entry = make_entry(1, date(2026, 6, 8), "06:00", "15:00", None)
     entry.note = "Manuelle Baustelle: Markt 1, 28832 Achim"
 
-    day = only_day([entry])
+    day = actual_day([entry])
 
     assert day.commission_number is None
     assert day.site_place == "Achim"
@@ -121,7 +122,7 @@ def test_linked_site_takes_priority_over_longer_manual_site_note():
     manual_entry = make_entry(2, date(2026, 6, 8), "07:00", "15:00", None)
     manual_entry.note = "Manuelle Baustelle: Firma Material laden / Fototermin"
 
-    day = only_day([linked_entry, manual_entry])
+    day = actual_day([linked_entry, manual_entry])
 
     assert day.commission_number == "4719"
     assert day.site_name == "Combi Apen"
@@ -136,7 +137,7 @@ def test_equal_cost_center_durations_use_the_chronologically_last_entry():
         make_entry(2, date(2026, 6, 8), "10:00", "14:00", last),
     ]
 
-    assert only_day(entries).commission_number == "2000"
+    assert actual_day(entries).commission_number == "2000"
 
 
 def test_day_span_uses_earliest_start_and_latest_end_across_categories():
@@ -147,7 +148,7 @@ def test_day_span_uses_earliest_start_and_latest_end_across_categories():
         make_entry(2, date(2026, 6, 8), "06:30", "15:00", work_site, source="manual"),
     ]
 
-    day = only_day(entries)
+    day = actual_day(entries)
 
     assert day.start_time == time(5, 30)
     assert day.end_time == time(15, 0)
@@ -156,7 +157,7 @@ def test_day_span_uses_earliest_start_and_latest_end_across_categories():
 
 def test_day_boundaries_are_rounded_mathematically_to_quarter_hours():
     site = make_site(1, "1000", "Baustelle")
-    day = only_day([make_entry(1, date(2026, 6, 8), "05:07", "15:08", site)])
+    day = actual_day([make_entry(1, date(2026, 6, 8), "05:07", "15:08", site)])
 
     assert day.start_time == time(5, 0)
     assert day.end_time == time(15, 15)
@@ -169,7 +170,7 @@ def test_explicit_breaks_are_preserved_but_unrecorded_gaps_are_not_work():
         make_entry(2, date(2026, 6, 8), "11:00", "15:00", site, break_minutes=30),
     ]
 
-    day = only_day(entries)
+    day = actual_day(entries)
 
     assert day.break_minutes == 45
     assert day.net_work_minutes == 435
@@ -186,14 +187,14 @@ def test_existing_overnight_status_is_transferred_once_per_day():
         overnight_status=OvernightStatus.BEG_PAID,
     )
 
-    assert only_day([entry]).overnight_status == OvernightStatus.BEG_PAID
+    assert actual_day([entry]).overnight_status == OvernightStatus.BEG_PAID
 
 
 def test_missing_overnight_status_remains_empty_in_the_day_model():
     site = make_site(1, "1000", "Baustelle")
     entry = make_entry(1, date(2026, 6, 8), "06:00", "15:00", site)
 
-    assert only_day([entry]).overnight_status is None
+    assert actual_day([entry]).overnight_status is None
 
 
 def test_four_long_days_monday_to_thursday_add_friday():
@@ -244,7 +245,7 @@ def test_four_day_distribution_uses_week_total_even_when_one_day_is_shorter():
     assert next(day for day in plan.days if day.work_date == date(2026, 6, 5)).is_derived
 
 
-def test_four_day_distribution_starts_at_exactly_36_weekly_hours():
+def test_four_day_distribution_fills_first_four_days_for_36_weekly_hours():
     entries = long_week_entries([1, 2, 3, 4], end="16:00")
 
     plan = month_plan(entries)
@@ -265,15 +266,16 @@ def test_four_day_distribution_matches_the_review_rounding_before_distribution()
     assert sum(day.net_work_minutes for day in plan.days) == 36 * 60
 
 
-def test_four_day_distribution_is_not_applied_below_36_weekly_hours():
+def test_four_day_distribution_also_applies_below_36_weekly_hours():
     entries = long_week_entries([1, 2, 3, 4], end="16:00")
     entries[-1].end_time = time(15, 45)
     entries[-1].work_minutes -= 15
 
     plan = month_plan(entries)
 
-    assert len(plan.days) == 4
-    assert not any(day.is_derived for day in plan.days)
+    assert len(plan.days) == 5
+    assert [day.net_work_minutes for day in plan.days] == [480] * 4 + [225]
+    assert plan.days[-1].is_derived
 
 
 @pytest.mark.parametrize(
@@ -286,7 +288,7 @@ def test_four_day_distribution_is_not_applied_below_36_weekly_hours():
         AbsenceType.OTHER,
     ],
 )
-def test_active_absence_on_missing_day_prevents_distribution(absence_type):
+def test_active_absence_on_missing_day_is_excluded_from_distribution(absence_type):
     absence = Absence(
         person_id=PERSON.id,
         absence_type=absence_type,
@@ -309,7 +311,7 @@ def test_active_absence_on_missing_day_prevents_distribution(absence_type):
     assert not any(day.is_derived for day in plan.days)
 
 
-def test_non_working_date_such_as_public_holiday_prevents_distribution():
+def test_non_working_date_such_as_public_holiday_is_excluded_from_distribution():
     plan = month_plan(
         long_week_entries([1, 2, 3, 4]),
         non_working_dates={date(2026, 6, 5)},
@@ -389,9 +391,13 @@ def test_generated_workbook_opens_and_preserves_unrelated_template_parts():
     assert cell_text(sheet, "C2") == "Erika Monteurin"
     assert cell_text(sheet, "C4") == "Juni 26"
     assert cell_text(sheet, "B17") == "05:00"
-    assert cell_text(sheet, "C17") == "15:15"
+    assert cell_text(sheet, "C17") == "13:45"
     assert cell_text(sheet, "D17") == "0:45"
-    assert float(cell_text(sheet, "E17")) == pytest.approx(555 / 1440)
+    assert float(cell_text(sheet, "E17")) == pytest.approx(480 / 1440)
+    assert float(cell_text(sheet, "E18")) == pytest.approx(75 / 1440)
+    assert cell_text(sheet, "B19") == ""
+    assert cell_text(sheet, "C19") == ""
+    assert float(cell_text(sheet, "E19")) == 0
     assert float(cell_text(sheet, "E41")) == pytest.approx(555 / 1440)
     assert cell_text(sheet, "F17") == "MA"
     assert cell_text(sheet, "G17") == "4711"
@@ -632,10 +638,12 @@ def test_month_totals_preserve_minutes_and_zero_balance(
         assert float(cell_text(sheet, "D47")) == pytest.approx(overtime)
 
 
-def only_day(entries: list[WorkTimeEntry]):
-    plan = month_plan(entries)
-    assert len(plan.days) == 1
-    return plan.days[0]
+def actual_day(entries: list[WorkTimeEntry]):
+    # Test source-day aggregation independently of the weekly export allocation.
+    assert len({entry.work_date for entry in entries}) == 1
+    day = _build_actual_payroll_day(entries[0].work_date, entries)
+    assert day is not None
+    return day
 
 
 def month_plan(

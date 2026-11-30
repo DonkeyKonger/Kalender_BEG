@@ -54,7 +54,6 @@ SHEET_NAMESPACES = {
     "xr3": "http://schemas.microsoft.com/office/spreadsheetml/2016/revision3",
 }
 
-FOUR_DAY_MINIMUM_WEEK_MINUTES = 36 * 60
 DISTRIBUTED_WORK_DAYS = 5
 DISTRIBUTED_DAILY_BREAK_MINUTES = 45
 VACATION_DAY_MINUTES = 8 * 60
@@ -480,6 +479,25 @@ def _write_remarks(sheet: ET.Element, remarks: str) -> None:
         text.text = lines[index]
 
 
+def _allocate_weekday_minutes(total_minutes: int, day_count: int) -> tuple[int, ...]:
+    """Fill available weekdays to eight hours, then add hourly rounds in order."""
+    if total_minutes < 0 or day_count < 0 or (total_minutes > 0 and day_count == 0):
+        raise ValueError("Arbeitsminuten benötigen eine gültige Anzahl verfügbarer Tage.")
+    if day_count == 0:
+        return ()
+    daily_base = 8 * 60
+    if total_minutes <= day_count * daily_base:
+        return tuple(
+            min(daily_base, max(0, total_minutes - index * daily_base))
+            for index in range(day_count)
+        )
+    rounds, remainder = divmod(total_minutes - day_count * daily_base, day_count * 60)
+    return tuple(
+        daily_base + rounds * 60 + min(60, max(0, remainder - index * 60))
+        for index in range(day_count)
+    )
+
+
 def build_payroll_month_plan(
     *,
     person: Person,
@@ -511,78 +529,56 @@ def build_payroll_month_plan(
     absence_dates = _active_absence_dates(person, absences)
     blocked_dates = absence_dates.union(non_working_dates)
     for week_start in _month_week_starts(year, month):
-        weekdays = [week_start + timedelta(days=offset) for offset in range(DISTRIBUTED_WORK_DAYS)]
-        actual_days = [
-            days_by_date[work_date] for work_date in weekdays if work_date in days_by_date
+        # Count the complete source week, including neighbouring months and
+        # weekends. Six/seven-day weeks retain their recorded daily allocation.
+        actual_week_days = [
+            days_by_date[work_date]
+            for offset in range(7)
+            if (work_date := week_start + timedelta(days=offset)) in days_by_date
         ]
-        missing_dates = [work_date for work_date in weekdays if work_date not in days_by_date]
-        actual_week_minutes = sum(day.net_work_minutes for day in actual_days)
-        if (
-            len(actual_days) != 4
-            or len(missing_dates) != 1
-            or actual_week_minutes < FOUR_DAY_MINIMUM_WEEK_MINUTES
-            or missing_dates[0] in blocked_dates
-        ):
+        if len(actual_week_days) > DISTRIBUTED_WORK_DAYS:
             continue
-
-        # Recognize the four-day pattern using the entire week, but distribute
-        # only this month's hours across this month's part of that week. A fully
-        # worked month segment keeps its original days and hours.
-        weekdays = [day for day in weekdays if day.year == year and day.month == month]
-        missing_date = missing_dates[0]
-        if missing_date not in weekdays:
-            continue
-        actual_days = [day for day in actual_days if day.work_date in weekdays]
+        weekdays = [
+            work_date
+            for offset in range(DISTRIBUTED_WORK_DAYS)
+            if (work_date := week_start + timedelta(days=offset)).year == year
+            and work_date.month == month
+            and work_date not in blocked_dates
+        ]
+        actual_days = [days_by_date[day] for day in weekdays if day in days_by_date]
         if not actual_days:
-            # No hours may be borrowed from the neighbouring month.
+            # Never borrow hours from another month, a weekend or a protected day.
             continue
         segment_minutes = sum(day.net_work_minutes for day in actual_days)
-        actual_days.sort(key=lambda day: day.work_date)
-        # Keep the established whole-hour rounding. The last day of the month
-        # segment carries the exact remainder (Friday for a complete week).
-        minutes_per_segment_hour = len(weekdays) * 60
-        rounded_daily_minutes = (
-            (segment_minutes + minutes_per_segment_hour - 1) // minutes_per_segment_hour
-        ) * 60
-        distributed_minutes = {
-            work_date: rounded_daily_minutes for work_date in weekdays[:-1]
-        }
-        distributed_minutes[weekdays[-1]] = segment_minutes - (len(weekdays) - 1) * rounded_daily_minutes
-        if distributed_minutes[weekdays[-1]] < 0:
-            # A very short segment cannot support the usual whole-hour rounding.
-            # Retain its recorded hours rather than inventing a negative remainder.
-            continue
-        for day in actual_days:
-            days_by_date[day.work_date] = _distributed_actual_day(
-                day,
-                net_work_minutes=distributed_minutes[day.work_date],
+        allocation = _allocate_weekday_minutes(segment_minutes, len(weekdays))
+        last_actual_day = actual_days[-1]
+        for work_date, minutes in zip(weekdays, allocation, strict=True):
+            if work_date in days_by_date:
+                days_by_date[work_date] = _distributed_actual_day(
+                    days_by_date[work_date], net_work_minutes=minutes,
+                )
+                continue
+            derived_start = last_actual_day.start_time if minutes else None
+            days_by_date[work_date] = PayrollMonthDay(
+                work_date=work_date,
+                start_time=derived_start,
+                end_time=_clock_from_minutes(
+                    _clock_minutes(derived_start) + minutes + DISTRIBUTED_DAILY_BREAK_MINUTES
+                ) if derived_start is not None else None,
+                break_minutes=DISTRIBUTED_DAILY_BREAK_MINUTES if minutes else 0,
+                net_work_minutes=minutes,
+                commission_number=last_actual_day.commission_number,
+                cost_center=last_actual_day.cost_center,
+                site_name=last_actual_day.site_name,
+                site_address=last_actual_day.site_address,
+                site_place=last_actual_day.site_place,
+                overnight_status=None,
+                is_derived=True,
+                source_entry_ids=(),
             )
 
-        last_actual_day = actual_days[-1]
-        derived_start = last_actual_day.start_time
-        derived_net_work_minutes = distributed_minutes[missing_date]
-        days_by_date[missing_date] = PayrollMonthDay(
-            work_date=missing_date,
-            start_time=derived_start,
-            end_time=_clock_from_minutes(
-                _clock_minutes(derived_start)
-                + derived_net_work_minutes
-                + DISTRIBUTED_DAILY_BREAK_MINUTES
-            ) if derived_start is not None else None,
-            break_minutes=DISTRIBUTED_DAILY_BREAK_MINUTES,
-            net_work_minutes=derived_net_work_minutes,
-            commission_number=last_actual_day.commission_number,
-            cost_center=last_actual_day.cost_center,
-            site_name=last_actual_day.site_name,
-            site_address=last_actual_day.site_address,
-            site_place=last_actual_day.site_place,
-            overnight_status=None,
-            is_derived=True,
-            source_entry_ids=(),
-        )
-
     # Abwesenheitsgutschriften sind keine geleisteten Stunden und dürfen nicht
-    # in die Vier-auf-fünf-Tage-Verteilung einfließen.
+    # in die Verteilung der Arbeitsstunden einfließen.
     credited_absence_minutes = 0
     for work_date, absence_type in _payroll_absences_by_date(
         person, absences, year=year, month=month, non_working_dates=non_working_dates
@@ -880,6 +876,10 @@ def _distributed_actual_day(
     *,
     net_work_minutes: int,
 ) -> PayrollMonthDay:
+    if net_work_minutes == day.net_work_minutes:
+        return day
+    if net_work_minutes == 0:
+        return replace(day, start_time=None, end_time=None, break_minutes=0, net_work_minutes=0)
     start_minutes = _clock_minutes(day.start_time) if day.start_time is not None else None
     return replace(
         day,

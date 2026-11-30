@@ -3,11 +3,12 @@
 ## Verbindliche Betriebsregel
 
 Mehrarbeit wird über den ganzen Kalendermonat gegen das persönliche Vertragssoll
-ermittelt. Bei 48 Wochenstunden und 21 Arbeitstagen sind das 201:36 Stunden Soll.
+ermittelt. Das Monatssoll verwendet den Faktor 4,35; bei 40 Wochenstunden sind
+das 174 Stunden unabhängig von der Zahl der Arbeitstage.
 Urlaub und Krankheit bleiben entsprechend der Nutzervorgabe pauschal bei acht
 Stunden je vollem Tag. Die bestehende Viertelstundenrundung je Zeitbuchung,
-Fahrtzeitbewertung, Feiertagsbehandlung und 4-auf-5-Tage-Verteilung ab 36 Stunden
-bleiben erhalten.
+Fahrtzeitbewertung und Feiertagsbehandlung bleiben erhalten. Für die Verteilung
+der Arbeitsstunden im Excel gilt die folgende Regel.
 
 Positive Monatsmehrarbeit füllt das Stundenkonto bis 100 Stunden auf. Nur der
 verbleibende Teil kommt in das Excel-Feld „Überstunden 25 %“. Diese Stunden werden
@@ -28,6 +29,42 @@ Monatsmehrarbeit wird in diesem Fall vollständig zur Auszahlung ausgewiesen.
 Manuelle Entnahmen aus bestehendem Guthaben bleiben eigenständige negative
 Kontobuchungen; der direkt ausgezahlte Monatsüberschuss wird nicht nochmals vom
 bereits auf 100 Stunden begrenzten Konto abgezogen.
+
+## Wochenverteilung im Excel
+
+Neu erzeugte Abrechnungen verteilen die Arbeitsminuten jeder Woche auf die
+verfügbaren Tage Montag bis Freitag. Die bisherige Beschränkung auf vier
+Arbeitstage und mindestens 36 Stunden entfällt. Grundlage bleiben die bereits
+für die Lohnprüfung ermittelten und gerundeten Minuten; Quelldaten werden nicht
+verändert.
+
+- Bis acht Stunden je verfügbarem Tag wird chronologisch aufgefüllt:
+  26 Stunden ergeben 8 / 8 / 8 / 2 / 0, 40 Stunden ergeben 8 / 8 / 8 / 8 / 8.
+- Mehrstunden werden in vollen Stundenrunden ab Montag ergänzt; Restminuten
+  kommen auf den nächsten Tag: 43,5 Stunden ergeben 9 / 9 / 9 / 8,5 / 8,
+  46,25 Stunden ergeben 10 / 9,25 / 9 / 9 / 9.
+- Wochenendstunden bleiben am tatsächlichen Tag. Bei mehr als fünf tatsächlich
+  gearbeiteten Tagen bleibt die gesamte Woche unverändert. Dafür zählt die
+  vollständige Montag-bis-Sonntag-Woche, auch über Monatsgrenzen hinweg.
+- Aktive Abwesenheiten und Feiertage bleiben geschützt. Auch tatsächlich erfasste
+  Arbeit an einem solchen Tag bleibt unverändert; sie fließt nicht in den Pool
+  der übrigen Werktage ein. Urlaubs- und Krankheitsgutschriften werden nicht verteilt.
+- Bei Monatsgrenzen wird jeder Monatsanteil separat verteilt. Ohne eigene
+  Arbeitsminuten erhält ein Monatsanteil keine zusätzlichen Tage oder Stunden.
+  Monatssummen, Monatsmehrarbeit und Stundenkontobuchungen bleiben unverändert.
+
+Unveränderte tatsächliche Tagesstunden behalten ihre Uhrzeiten und Pausen.
+Bei veränderten positiven Tagesstunden gilt weiter die bestehende Darstellung
+mit 45 Minuten Pause. Nulltage haben keine Uhrzeiten und keine Pause. Zusätzlich
+abgeleitete Tage übernehmen den Baustellenkontext des letzten tatsächlichen,
+verteilbaren Tages im Monatsanteil, aber keine Übernachtung und keine Quellbuchungs-IDs.
+Reisekostenmarkierungen stammen weiterhin ausschließlich aus den ursprünglichen
+Tätigkeitsdaten und Übernachtungsangaben.
+
+Gespeicherte Freigaben und Abschlüsse werden nicht nachträglich neu berechnet.
+Für eine bereits freigegebene Abrechnung greift die neue Verteilung erst nach
+regulärer Wiederöffnung und erneuter Freigabe. Sammeldownloads übernehmen die
+jeweils gespeicherten Einzeldateien unverändert.
 
 ## Vereinfachte Bestandsübernahme im September 2026
 

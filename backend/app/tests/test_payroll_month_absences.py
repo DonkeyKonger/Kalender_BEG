@@ -127,15 +127,17 @@ def test_duplicate_vacation_dates_are_not_credited_twice():
     assert sum(day.net_work_minutes for day in month_plan(records).days) == 960
 
 
-def test_vacation_credit_cannot_trigger_four_day_redistribution():
+def test_vacation_credit_is_kept_outside_the_work_minutes_distribution():
     records = [absence(AbsenceType.VACATION, date(2026, 6, 4))]
     entries = long_week_entries([1, 2, 3])
     before = [entry_snapshot(entry) for entry in entries]
     plan = month_plan(records, month=6, entries=entries)
 
-    assert len(plan.days) == 4
-    assert [day.net_work_minutes for day in plan.days] == [600, 600, 600, 480]
-    assert not any(day.is_derived for day in plan.days)
+    assert len(plan.days) == 5
+    assert [day.net_work_minutes for day in plan.days] == [480, 480, 480, 480, 360]
+    assert plan.days[3].absence_type == AbsenceType.VACATION
+    assert plan.days[-1].is_derived
+    assert sum(day.net_work_minutes for day in plan.days if day.absence_type is None) == 1800
     assert [entry_snapshot(entry) for entry in entries] == before
 
 
@@ -155,7 +157,7 @@ def test_month_totals_add_vacation_credit_without_changing_recorded_minutes():
 
     assert single.plan == multi.plans[0]
     assert [entry_snapshot(entry) for entry in entries] == before
-    assert [day.net_work_minutes for day in single.plan.days] == [495, 480, 480, 0]
+    assert [day.net_work_minutes for day in single.plan.days] == [480, 480, 480, 0, 15]
     for content in (single.content, multi.content):
         with ZipFile(BytesIO(content)) as workbook:
             sheet = ET.fromstring(workbook.read("xl/worksheets/sheet1.xml"))

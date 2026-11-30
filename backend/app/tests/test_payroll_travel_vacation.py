@@ -90,7 +90,10 @@ def test_vacation_boundary_is_applied_on_both_sides_of_a_month_change(last_day):
         person=worker(), year=last_day.year, month=last_day.month, entries=[item],
         absences=[absence(AbsenceType.VACATION, vacation_day)],
     )
-    assert result.plan.days[0].overnight_status == HOME
+    actual_day = next(day for day in result.plan.days if day.work_date == last_day)
+    assert actual_day.overnight_status == HOME
+    assert actual_day.source_entry_ids == (item.id,)
+    assert all(day.overnight_status is None for day in result.plan.days if day.is_derived)
     assert markings(read_sheet(result.content), last_day.day) == ("", "x", "", "")
 
 
