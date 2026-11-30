@@ -68,6 +68,22 @@ Die neue Formel betrifft das Angebotspreisniveau und die zugehörige mittlere
 Positionsabweichung. Die übrigen Artikelhistorien, Min-/Max-Vergleiche und
 Nettopreisvorschläge behalten ihre eigenen bestehenden Berechnungen.
 
+## Angebotsdetails: 36 Monate ab 30.11.2026
+
+Die Spalten **Minimaler Angebotspreis** und **Maximaler Angebotspreis** verwenden
+jetzt die letzten **36 Kalendermonate ab dem heutigen Tag** statt bisher 365 Tage.
+Die untere Datumsgrenze zählt mit; bei einem Stichtag 30.11.2026 beispielsweise
+der 30.11.2023. Kalendermonate berücksichtigen Schaltjahre und Monatsenden.
+Zusätzlich gelten die bisherigen Filter: Die ausgewählte Angebotsdatei selbst
+ist ausgeschlossen; bei vorhandenem Angebotsdatum zählen nur strikt ältere
+Angebote. Gleichdatierte, spätere und zukünftige Angebote sind ausgeschlossen.
+
+Minimum und Maximum verwenden weiterhin alle Angebotsarten. Die farbige
+Positionsbewertung verwendet weiterhin nur den Median der Erstangebote, nun
+innerhalb desselben erweiterten Zeitfensters. Der Excel-Export übernimmt diese
+Werte aus derselben Berechnung. Preise, Datei-/Exportformate und die separate
+Berechnung des übergeordneten Preisniveaus bleiben erhalten.
+
 ## Aktualisierung und Tests
 
 Leseansichten verwenden eine nach Datenrevision, Methodenversion und Berliner

@@ -365,6 +365,63 @@ def test_offer_positions_use_only_older_other_offers_and_first_offer_median() ->
     assert row["Preisvergleich"] == "🔴"
 
 
+@pytest.mark.parametrize("today", ["2026-11-30", "2024-02-29", "2027-02-28", "2028-03-31"])
+def test_offer_positions_and_excel_use_36_calendar_months(monkeypatch, today) -> None:
+    now = pd.Timestamp(today)
+    cutoff = now - pd.DateOffset(months=36)
+
+    class FixedTimestamp(pd.Timestamp):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    # Freeze only the core module's clock, without replacing pandas internals.
+    monkeypatch.setattr(core, "pd", SimpleNamespace(**{**vars(pd), "Timestamp": FixedTimestamp}))
+    observations = [
+        ("current.pdf", now - pd.Timedelta(days=5), 12.0),
+        ("recent.pdf", now - pd.DateOffset(months=6), 30.0),
+        ("older-first.pdf", now - pd.DateOffset(months=13), 12.0),
+        ("older-follow.pdf", now - pd.DateOffset(months=35), 70.0),
+        ("boundary.pdf", cutoff, 10.0),
+        ("too-old-low.pdf", cutoff - pd.Timedelta(days=1), 0.01),
+        ("too-old-high.pdf", cutoff - pd.Timedelta(days=1), 900.0),
+        ("same-date.pdf", now - pd.Timedelta(days=5), 800.0),
+        ("later.pdf", now - pd.Timedelta(days=1), 700.0),
+        ("future.pdf", now + pd.Timedelta(days=1), 600.0),
+    ]
+    raw = pd.DataFrame([
+        {"Artikelnummer": "6047611", "Quelle": source, "Datum": day,
+         "Preis": price, "Menge": 1.0, "PDF_Order": 1}
+        for source, day, price in observations
+    ])
+    original = raw.copy(deep=True)
+    settings = {"offer_types": {"older-follow.pdf": "Folgeangebot"}}
+
+    positions = core.offer_positions("current.pdf", _datanorm_frame(), raw, settings)
+    excel, _ = core.offer_export_frames("current.pdf", _datanorm_frame(), raw, settings)
+
+    for result in (positions, excel):
+        row = result.iloc[0]
+        assert row["Preis_min"] == pytest.approx(10.0)
+        assert row["Preis_max"] == pytest.approx(70.0)
+        # The first-offer median also uses the extended window: median(10,12,30).
+        # The follow-up price remains in min/max but not in the rating median.
+        assert row["Preisvergleich"] == "🟡️"
+    pdt.assert_frame_equal(raw, original)
+
+
+def test_offer_positions_without_prices_in_36_months_remain_unrated() -> None:
+    raw = _raw_prices()
+    outside = pd.Timestamp.now(tz=None).normalize() - pd.DateOffset(months=36, days=1)
+    raw.loc[raw["Quelle"].ne("current.pdf"), "Datum"] = outside
+
+    row = core.offer_positions("current.pdf", _datanorm_frame(), raw, {}).iloc[0]
+
+    assert pd.isna(row["Preis_min"])
+    assert pd.isna(row["Preis_max"])
+    assert row["Preisvergleich"] == "—"
+
+
 def test_offer_export_frames_match_original_column_and_placeholder_rules() -> None:
     excel, pn = core.offer_export_frames(
         "current.pdf",

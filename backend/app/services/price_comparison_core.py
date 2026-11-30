@@ -1337,7 +1337,7 @@ def offer_positions(
     raw_prices: pd.DataFrame,
     settings: Mapping[str, Any] | None,
 ) -> pd.DataFrame:
-    """Build the original offer detail rows and 12-month older-offer stats.
+    """Build offer detail rows and 36-calendar-month older-offer stats.
 
     ``settings`` accepts the native keys ``discounts``, ``align_netto``,
     ``manual_prices`` and ``offer_types``.  The legacy session-state key names
@@ -1443,7 +1443,7 @@ def offer_positions(
     df_offer.loc[df_offer["Preis"].eq(0), "Preis"] = pd.NA
 
     now = pd.Timestamp.now(tz=None).normalize()
-    cutoff = now - pd.Timedelta(days=365)
+    cutoff = now - pd.DateOffset(months=36)
     offer_articles = set(
         df_offer["Artikelnummer"].dropna().astype(str).map(clean_artnr)
     )
