@@ -1,5 +1,75 @@
 # Ladezeiten im Preisvergleich
 
+## Stand 30.11.2026: Angebotsart direkt in der Übersicht ändern
+
+Die Laufzeit wurde in das bestätigte Speichern und die anschließende
+Neuberechnung der Übersicht zerlegt. Zuvor wartete das Dropdown auf beide
+Schritte, während sämtliche Angebotszeilen gesperrt waren.
+
+- Ein PATCH, der ausschließlich `offer_type` enthält, prüft den frischen
+  Quellenkatalog einschließlich autoritativem Online-Import, bereitet aber keine
+  PDF-/DATANORM-Preisframes auf. Änderungen an Preisen, Rabatten oder Positionen
+  behalten ihren bisherigen Schreibweg.
+- Der Typ wird weiterhin synchron gespeichert: unmittelbar geprüfte Revision,
+  bestehende Speichersperre und bedingtes Schreiben der Einstellungsdatei bleiben
+  erhalten. Die bestätigte Dateiversion aus der Schreibantwort genügt, um die
+  neue Revision zu bilden. Der zusätzliche vollständige Ordnerabgleich direkt
+  nach dem Schreiben entfällt nur für diese reine Typänderung. Eine externe
+  Quelldateiänderung während des Schreibens führt beim nächsten Schreibversuch
+  weiterhin zum Revisionskonflikt.
+- Im Browser erscheint der neue Typ erst nach erfolgreicher PATCH-Antwort.
+  Danach sind weitere Typänderungen möglich, während die Preisniveaus im
+  Hintergrund neu berechnet werden. Veraltete Kennzahlen und Filterzähler werden
+  währenddessen als ausstehend angezeigt. Es werden weder Speicherung noch
+  Konfliktprüfung in den Hintergrund verschoben.
+- Schnelle aufeinanderfolgende Änderungen verwenden die zuletzt bestätigte
+  Revision. Die Übersicht lässt höchstens einen direkten GET gleichzeitig zu
+  und fasst weitere Aktualisierungen zu einem Abruf des neuesten Stands zusammen.
+  Überholte Antworten dürfen bestätigte Typen oder Revisionen nicht zurücksetzen.
+- Ein fehlgeschlagener Übersichtsabruf lässt die bestätigte Typänderung bestehen
+  und bietet ein erneutes Laden an. Ein fehlgeschlagener oder unklarer PATCH wird
+  nicht als erfolgreich dargestellt; vor weiteren Typänderungen ist eine neue
+  Prüfung des gespeicherten Stands erforderlich.
+
+### Vergleichsmessung
+
+Isolierter Linux-Prozess ohne Netzwerk, jeweils drei Durchläufe mit identischen
+242 synthetischen Angeboten à 100 Positionen und 12.050 DATANORM-Artikeln.
+Parsercaches sind vorgewärmt, Persistenz erfolgt ausschließlich in einem
+temporären lokalen Dateispeicher. Angegeben ist der Median der Wandzeit:
+
+| Vorgang | Vorher | Nachher |
+| --- | ---: | ---: |
+| Reine Angebotsart speichern | 247,1 ms | 10,8 ms |
+| Bereits vorbereitete Übersicht laden | 48,8 ms | 50,6 ms |
+
+Die Speicher-CPU-Zeit sank von 265,9 auf 7,7 ms. Der erstmalige Aufbau der
+neuen Übersicht liegt in diesen Läufen weiterhin bei etwa 2–3 Sekunden.
+Dessen Berechnungsweg wurde hier nicht geändert; Messstreuung wird deshalb
+nicht als zusätzlicher Optimierungsgewinn ausgewiesen. Die Ergebnisse sind
+keine Zusage für OneDrive- oder Azure-Gesamtlaufzeiten.
+
+Die Preisformel, Referenzregeln und Datei-/Exportschemata bleiben unverändert.
+Die Kennzahlenberechnung für einen neuen Bestand benötigt weiterhin Zeit; sie
+blockiert nicht mehr die Bestätigung einer bereits gespeicherten Typänderung.
+OneDrive-Netzwerklatenz und reale Azure-Laufzeiten sind nach einem ausdrücklich
+freigegebenen Deployment separat zu messen.
+
+### Prüfung
+
+409 Backend-Tests zum Preisvergleich bestanden; zwei PostgreSQL-spezifische
+Tests wurden in der isolierten SQLite-Testumgebung übersprungen. 1.186
+Frontend-Tests bestanden, einschließlich 15 gezielter Tests zu Angebotsart,
+Revisionskonflikten, alten Antworten, aufeinanderfolgenden Änderungen,
+fehlgeschlagenem Refresh, Tabwechsel und Seitennavigation. Backend-Ruff,
+betroffenes Frontend-ESLint und Produktionsbuild sind erfolgreich.
+
+Die Browserprüfung mit künstlichen Daten deckt Desktop und 390-px-Mobilbreite
+ab. Künstlich 15 Sekunden verzögerte Übersichtsantworten blockieren weitere
+bestätigte Typänderungen nicht. GET-Fehler, Retry und 409-Konflikte wurden
+interaktiv geprüft. Die Zeilenposition bleibt beim Wechsel in den
+Aktualisierungsstatus exakt gleich; es entsteht kein zusätzlicher Hinweisbalken.
+
 ## Stand 27.11.2026: Kalter Start und Laufzeitdiagnose
 
 ### Wiederverwendbare Angebotsübersicht

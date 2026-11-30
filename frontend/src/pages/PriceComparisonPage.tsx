@@ -925,16 +925,25 @@ function OffersView({ active, uploadRevision, onUploadBlock, onOperation, onBack
   const [selectedSource, setSelectedSource] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshingPriceLevels, setRefreshingPriceLevels] = useState(false);
+  const [typeMutationBlocked, setTypeMutationBlocked] = useState(false);
   const offerDetailRef = useRef<HTMLElement>(null);
   const [savingTypeSource, setSavingTypeSource] = useState<string | null>(null);
   const typeSavePending = useRef(false);
   const offersMounted = useRef(false);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const confirmedRevision = useRef("");
+  const pendingOverviewRevision = useRef<string | null>(null);
+  const typeMutationGeneration = useRef(0);
+  const overviewRefreshInFlight = useRef(false);
+  const overviewRefreshQueued = useRef(false);
   const typeFocusAfterSave = useRef<string | null>(null);
+  const typeFocusAfterRefresh = useRef<string | null>(null);
   const offerListRef = useRef<HTMLDivElement>(null);
   const overviewReturnRef = useRef<{ button: HTMLButtonElement; listScroll: number; pageX: number; pageY: number } | null>(null);
   const offerInfoRef = useRef<HTMLDivElement>(null);
   const offerInfoButtonRef = useRef<HTMLButtonElement>(null);
-  const wasActive = useRef(active);
   const offerListRequests = useRef<LatestRequestGate | null>(null);
   if (!offerListRequests.current) offerListRequests.current = new LatestRequestGate();
   const infoId = useId();
@@ -943,12 +952,16 @@ function OffersView({ active, uploadRevision, onUploadBlock, onOperation, onBack
   const offerQueryRef = useRef(offerQuery);
   offerQueryRef.current = offerQuery;
 
-  const load = useCallback(async () => {
+  const load = useCallback(async ({ background = false }: { background?: boolean } = {}) => {
     const query = offerQueryRef.current;
+    const pendingRevisionAtStart = pendingOverviewRevision.current;
+    const mutationGenerationAtStart = typeMutationGeneration.current;
     const request = offerListRequests.current!.begin();
     const isCurrent = () => request.isCurrent() && query === offerQueryRef.current;
+    const canPublish = () => isCurrent() && mutationGenerationAtStart === typeMutationGeneration.current;
     let redirectedToValidPage = false;
-    setLoading(true);
+    if (background) setLoading(false);
+    else setLoading(true);
     setError(null);
     try {
       const result = await priceRequest<OffersResult>(queryPath("/price-comparison/offers", {
@@ -959,27 +972,52 @@ function OffersView({ active, uploadRevision, onUploadBlock, onOperation, onBack
         offset: query.offset,
         limit: query.limit,
       }), { signal: request.signal });
-      if (isCurrent()) {
+      if (canPublish()) {
         const validOffset = clampPageOffset(query.offset, result.total, query.limit);
         if (validOffset !== query.offset) {
           redirectedToValidPage = true;
           setOffset(validOffset);
         } else {
+          confirmedRevision.current = result.revision;
           setData(result);
+          setTypeMutationBlocked(false);
+          if (pendingRevisionAtStart && pendingOverviewRevision.current === pendingRevisionAtStart) {
+            pendingOverviewRevision.current = null;
+            setRefreshingPriceLevels(false);
+          }
         }
       }
     } catch (loadError) {
-      if (isCurrent() && !isAbortError(loadError)) setError(errorMessage(loadError));
+      if (canPublish() && !isAbortError(loadError)) {
+        if (!pendingRevisionAtStart) setTypeMutationBlocked(true);
+        setError(pendingRevisionAtStart
+          ? "Die Angebotsart wurde gespeichert. Die Preisniveaus konnten nicht aktualisiert werden. Bitte laden Sie die Übersicht erneut."
+          : errorMessage(loadError));
+      }
     } finally {
-      if (isCurrent() && !redirectedToValidPage) setLoading(false);
+      if (isCurrent() && !redirectedToValidPage && !background) setLoading(false);
       request.finish();
     }
   }, []);
 
+  function scheduleOverviewRefresh() {
+    overviewRefreshQueued.current = true;
+    if (overviewRefreshInFlight.current || typeSavePending.current || !offersMounted.current || !activeRef.current) return;
+    overviewRefreshQueued.current = false;
+    overviewRefreshInFlight.current = true;
+    void load({ background: true }).finally(() => {
+      overviewRefreshInFlight.current = false;
+      if (overviewRefreshQueued.current && !typeSavePending.current && offersMounted.current && activeRef.current) {
+        scheduleOverviewRefresh();
+      }
+    });
+  }
+
   useEffect(() => {
+    if (!active) return () => offerListRequests.current?.invalidate();
     void load();
     return () => offerListRequests.current?.invalidate();
-  }, [load, offerQuery, uploadRevision]);
+  }, [active, load, offerQuery, uploadRevision]);
 
   useEffect(() => {
     offersMounted.current = true;
@@ -987,10 +1025,8 @@ function OffersView({ active, uploadRevision, onUploadBlock, onOperation, onBack
   }, []);
 
   useEffect(() => {
-    const becameActive = active && !wasActive.current;
-    wasActive.current = active;
-    if (becameActive) void load();
-  }, [active, load]);
+    if (!active) overviewRefreshQueued.current = false;
+  }, [active]);
 
   useLayoutEffect(() => {
     const source = typeFocusAfterSave.current;
@@ -1004,23 +1040,58 @@ function OffersView({ active, uploadRevision, onUploadBlock, onOperation, onBack
     (target ?? offerInfoButtonRef.current)?.focus({ preventScroll: true });
   }, [active, savingTypeSource, loading, error]);
 
+  useLayoutEffect(() => {
+    const source = typeFocusAfterRefresh.current;
+    if (!active || refreshingPriceLevels || !source) return;
+    typeFocusAfterRefresh.current = null;
+    if (document.activeElement !== document.body && document.activeElement?.isConnected) return;
+    const selects = Array.from(offerListRef.current?.querySelectorAll<HTMLSelectElement>("select[data-offer-source]") ?? []);
+    const target = selects.find((select) => select.dataset.offerSource === source) ?? selects[0];
+    (target ?? offerInfoButtonRef.current)?.focus({ preventScroll: true });
+  }, [active, data, refreshingPriceLevels]);
+
   async function changeOfferType(source: string, nextType: OfferType) {
     const offer = data?.offers.find((item) => item.source === source);
-    if (!data || !offer || loading || error || typeSavePending.current || offer.offer_type === nextType) return;
+    if (!data || !offer || loading || typeMutationBlocked || typeSavePending.current || offer.offer_type === nextType) return;
+    const expectedRevision = confirmedRevision.current || data.revision;
     typeSavePending.current = true;
+    typeMutationGeneration.current += 1;
+    if (overviewRefreshInFlight.current) overviewRefreshQueued.current = true;
     typeFocusAfterSave.current = source;
+    typeFocusAfterRefresh.current = source;
+    setError(null);
     setSavingTypeSource(source);
     onOperation(true);
+    let refreshOverview = false;
     try {
       const result = await priceRequest<{ revision: string }>(`/price-comparison/offers/${encodeURIComponent(source)}`, {
         method: "PATCH",
-        body: JSON.stringify({ expected_revision: data.revision, offer_type: nextType }),
+        body: JSON.stringify({ expected_revision: expectedRevision, offer_type: nextType }),
       });
-      // Changing a reference offer can affect every price level and active filter.
-      if (offersMounted.current) await load();
-      else onBackgroundMutation(result.revision);
+      if (offersMounted.current) {
+        // A GET started while the PATCH was in flight may still contain the
+        // previous revision. Only requests started after this acknowledgement
+        // are allowed to publish.
+        typeMutationGeneration.current += 1;
+        confirmedRevision.current = result.revision;
+        pendingOverviewRevision.current = result.revision;
+        setRefreshingPriceLevels(true);
+        setData((current) => current ? {
+          ...current,
+          revision: result.revision,
+          offers: current.offers.map((item) => item.source === source ? { ...item, offer_type: nextType } : item),
+        } : current);
+        refreshOverview = activeRef.current;
+        if (!refreshOverview) onBackgroundMutation(result.revision);
+      } else {
+        onBackgroundMutation(result.revision);
+      }
     } catch (saveError) {
       if (offersMounted.current) {
+        // Preserve the mutation error. A queued refresh from an older save can
+        // be retried explicitly instead of replacing this message.
+        overviewRefreshQueued.current = false;
+        setTypeMutationBlocked(true);
         setError(saveError instanceof PriceComparisonError && saveError.status === 409
           ? mutationErrorMessage(saveError)
           : `${mutationErrorMessage(saveError)} Bitte laden Sie die Übersicht neu, um den gespeicherten Stand zu prüfen.`);
@@ -1030,6 +1101,7 @@ function OffersView({ active, uploadRevision, onUploadBlock, onOperation, onBack
       onOperation(false);
       if (offersMounted.current) setSavingTypeSource(null);
     }
+    if (refreshOverview && offersMounted.current) scheduleOverviewRefresh();
   }
 
   useLayoutEffect(() => {
@@ -1104,17 +1176,17 @@ function OffersView({ active, uploadRevision, onUploadBlock, onOperation, onBack
         ) : null}
       </div>
       <div className="offer-level-filters" role="group" aria-label="Angebote nach Preisniveau filtern">
-        <button className="offer-level-filter" type="button" title="Enthält auch Angebote ohne Abweichung (0 %)" disabled={loading} aria-pressed={priceLevel === "all"} onClick={() => { setPriceLevel("all"); setOffset(0); }}>
-          <span className="offer-level-filter-label">Alle Angebote</span> <b className="offer-level-filter-count">{formatInteger(levelCounts.all)}</b>
+        <button className="offer-level-filter" type="button" title="Enthält auch Angebote ohne Abweichung (0 %)" disabled={loading || refreshingPriceLevels || savingTypeSource !== null} aria-pressed={priceLevel === "all"} onClick={() => { setPriceLevel("all"); setOffset(0); }}>
+          <span className="offer-level-filter-label">Alle Angebote</span> <b className="offer-level-filter-count">{refreshingPriceLevels ? "…" : formatInteger(levelCounts.all)}</b>
         </button>
-        <button className="offer-level-filter is-below" type="button" disabled={loading} aria-pressed={priceLevel === "below"} onClick={() => { setPriceLevel("below"); setOffset(0); }}>
-          <TrendingDown size={15} aria-hidden="true" /> <span className="offer-level-filter-label">Günstiger als Durchschnitt</span> <b className="offer-level-filter-count">{formatInteger(levelCounts.below)}</b>
+        <button className="offer-level-filter is-below" type="button" disabled={loading || refreshingPriceLevels || savingTypeSource !== null} aria-pressed={priceLevel === "below"} onClick={() => { setPriceLevel("below"); setOffset(0); }}>
+          <TrendingDown size={15} aria-hidden="true" /> <span className="offer-level-filter-label">Günstiger als Durchschnitt</span> <b className="offer-level-filter-count">{refreshingPriceLevels ? "…" : formatInteger(levelCounts.below)}</b>
         </button>
-        <button className="offer-level-filter is-above" type="button" disabled={loading} aria-pressed={priceLevel === "above"} onClick={() => { setPriceLevel("above"); setOffset(0); }}>
-          <TrendingUp size={15} aria-hidden="true" /> <span className="offer-level-filter-label">Teurer als Durchschnitt</span> <b className="offer-level-filter-count">{formatInteger(levelCounts.above)}</b>
+        <button className="offer-level-filter is-above" type="button" disabled={loading || refreshingPriceLevels || savingTypeSource !== null} aria-pressed={priceLevel === "above"} onClick={() => { setPriceLevel("above"); setOffset(0); }}>
+          <TrendingUp size={15} aria-hidden="true" /> <span className="offer-level-filter-label">Teurer als Durchschnitt</span> <b className="offer-level-filter-count">{refreshingPriceLevels ? "…" : formatInteger(levelCounts.above)}</b>
         </button>
-        <button className="offer-level-filter" type="button" disabled={loading} aria-pressed={priceLevel === "none"} onClick={() => { setPriceLevel("none"); setOffset(0); }}>
-          <CircleMinus size={15} aria-hidden="true" /> <span className="offer-level-filter-label">Kein Vergleich</span> <b className="offer-level-filter-count">{formatInteger(levelCounts.none)}</b>
+        <button className="offer-level-filter" type="button" disabled={loading || refreshingPriceLevels || savingTypeSource !== null} aria-pressed={priceLevel === "none"} onClick={() => { setPriceLevel("none"); setOffset(0); }}>
+          <CircleMinus size={15} aria-hidden="true" /> <span className="offer-level-filter-label">Kein Vergleich</span> <b className="offer-level-filter-count">{refreshingPriceLevels ? "…" : formatInteger(levelCounts.none)}</b>
         </button>
       </div>
       <form className="price-filter-bar price-offer-filters" onSubmit={(event) => {
@@ -1122,13 +1194,14 @@ function OffersView({ active, uploadRevision, onUploadBlock, onOperation, onBack
       }}>
         <label className="price-search-field">
           <span className="sr-only">Angebote durchsuchen</span><Search size={17} />
-          <input value={queryInput} onChange={(event) => setQueryInput(event.target.value)} placeholder="Projekt, Angebotsnummer oder Datei" />
+          <input value={queryInput} disabled={loading || refreshingPriceLevels || savingTypeSource !== null} onChange={(event) => setQueryInput(event.target.value)} placeholder="Projekt, Angebotsnummer oder Datei" />
         </label>
         <div className="price-offer-type-filter">
           <MapFilterSelect
             label="Angebotsart"
             value={offerType}
             options={offerTypeFilterOptions}
+            disabled={loading || refreshingPriceLevels || savingTypeSource !== null}
             onChange={(value) => { setOfferType(value); setOffset(0); }}
           />
         </div>
@@ -1137,28 +1210,30 @@ function OffersView({ active, uploadRevision, onUploadBlock, onOperation, onBack
             label="Sortierung"
             value={sort}
             options={offerSortOptions}
+            disabled={loading || refreshingPriceLevels || savingTypeSource !== null}
             onChange={(value) => { setSort(value as OfferSort); setOffset(0); }}
           />
         </div>
-        <button className="price-button is-primary" type="submit"><Search size={16} /> Suchen</button>
-        {hasFilters ? <button className="price-button is-quiet" type="button" onClick={() => { setQueryInput(""); setSearch(""); setOfferType(""); setPriceLevel("all"); setOffset(0); }}><X size={16} /> Filter löschen</button> : null}
+        <button className="price-button is-primary" type="submit" disabled={loading || refreshingPriceLevels || savingTypeSource !== null}><Search size={16} /> Suchen</button>
+        {hasFilters ? <button className="price-button is-quiet" type="button" disabled={loading || refreshingPriceLevels || savingTypeSource !== null} onClick={() => { setQueryInput(""); setSearch(""); setOfferType(""); setPriceLevel("all"); setOffset(0); }}><X size={16} /> Filter löschen</button> : null}
       </form>
       {error ? <InlineNotice tone="error" action={<RetryButton onClick={() => load()} />}>{error}</InlineNotice> : null}
 
       <div className={`offers-layout${selectedSource ? " has-detail" : ""}`}>
         <DataPanel loading={loading} empty={!data?.offers.length} emptyText={hasFilters ? "Keine Angebote für den aktuellen Filter gefunden." : "Noch keine Angebote eingelesen."}>
+          {refreshingPriceLevels ? <span className="sr-only" role="status">{error ? "Preisniveau-Aktualisierung ausstehend" : "Preisniveaus werden aktualisiert"}</span> : null}
           <div ref={offerListRef} className="offer-list" role="list">
             <div className="offer-list-header" aria-hidden="true">
               <span>Projekt / Angebot</span>
               <span>Gesamtsumme netto</span>
-              <span>Preisniveau</span>
+              <span>{refreshingPriceLevels ? <span className="offer-list-level-status">{error ? null : <LoaderCircle className="is-spinning" size={12} />} {error ? "Aktualisierung ausstehend" : "Aktualisierung …"}</span> : "Preisniveau"}</span>
               <span />
             </div>
             {(data?.offers ?? []).map((offer) => (
               <div key={offer.source} role="listitem" className={`offer-list-item${selectedSource === offer.source ? " is-selected" : ""}`} aria-busy={savingTypeSource === offer.source}>
                 <button
                   type="button"
-                  disabled={loading || savingTypeSource !== null}
+                  disabled={loading || refreshingPriceLevels || savingTypeSource !== null}
                   aria-pressed={selectedSource === offer.source}
                   aria-label={`Angebot ${offer.project || "Ohne Projekt"} (${offer.offer_number || offer.source}) öffnen`}
                   title={offer.project || "Ohne Projekt"}
@@ -1179,7 +1254,7 @@ function OffersView({ active, uploadRevision, onUploadBlock, onOperation, onBack
                       source={offer.source}
                       type={offer.offer_type}
                       label={`Angebotsart für ${offer.project || "Ohne Projekt"} (${offer.offer_number || offer.source})`}
-                      disabled={loading || savingTypeSource !== null || Boolean(error)}
+                      disabled={loading || savingTypeSource !== null || typeMutationBlocked}
                       saving={savingTypeSource === offer.source}
                       onChange={(value) => void changeOfferType(offer.source, value)}
                     />
@@ -1189,12 +1264,12 @@ function OffersView({ active, uploadRevision, onUploadBlock, onOperation, onBack
                   <strong>{formatCurrency(offer.total_net)}</strong>
                   <small>{formatInteger(offer.position_count)} Positionen</small>
                 </span>
-                <OfferPriceLevel value={offer.price_change} />
+                <OfferPriceLevel value={offer.price_change} pending={refreshingPriceLevels} />
                 <ChevronRight className="offer-list-arrow" size={17} aria-hidden="true" />
               </div>
             ))}
           </div>
-          <Pagination offset={offset} limit={limit} total={data?.total ?? 0} disabled={loading} onChange={setOffset} />
+          <Pagination offset={offset} limit={limit} total={data?.total ?? 0} disabled={loading || refreshingPriceLevels} onChange={setOffset} />
         </DataPanel>
 
         {selectedSource ? (
@@ -1205,6 +1280,9 @@ function OffersView({ active, uploadRevision, onUploadBlock, onOperation, onBack
             onClose={() => setSelectedSource(null)}
             onMutation={load}
             uploadRevision={uploadRevision}
+            overviewRevision={data?.revision ?? null}
+            overviewRefreshing={refreshingPriceLevels}
+            active={active}
             onUploadBlock={onUploadBlock}
             onOperation={onOperation}
           />
@@ -1214,7 +1292,18 @@ function OffersView({ active, uploadRevision, onUploadBlock, onOperation, onBack
   );
 }
 
-function OfferDetails({ detailRef, source, onClose, onMutation, uploadRevision, onUploadBlock, onOperation }: { detailRef: RefObject<HTMLElement | null>; source: string; onClose: () => void; onMutation: () => Promise<void>; uploadRevision: string | null; onUploadBlock: (reason: string | null) => void; onOperation: (started: boolean) => void }) {
+function OfferDetails({ detailRef, source, onClose, onMutation, uploadRevision, overviewRevision, overviewRefreshing, active, onUploadBlock, onOperation }: {
+  detailRef: RefObject<HTMLElement | null>;
+  source: string;
+  onClose: () => void;
+  onMutation: () => Promise<void>;
+  uploadRevision: string | null;
+  overviewRevision: string | null;
+  overviewRefreshing: boolean;
+  active: boolean;
+  onUploadBlock: (reason: string | null) => void;
+  onOperation: (started: boolean) => void;
+}) {
   const [data, setData] = useState<OfferPositionsResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -1235,25 +1324,32 @@ function OfferDetails({ detailRef, source, onClose, onMutation, uploadRevision, 
   const initialDetailScrollDone = useRef(false);
   const [acknowledgedUpload, setAcknowledgedUpload] = useState(uploadRevision);
   const attemptedUpload = useRef(uploadRevision);
+  const [acknowledgedOverviewRevision, setAcknowledgedOverviewRevision] = useState(overviewRevision);
+  const attemptedOverviewRevision = useRef(overviewRevision);
   const closeRef = useRef(onClose);
   useEffect(() => { closeRef.current = onClose; }, [onClose]);
   const latestUploadRevision = useRef(uploadRevision);
   useEffect(() => { latestUploadRevision.current = uploadRevision; }, [uploadRevision]);
+  const latestOverviewRevision = useRef(overviewRevision);
+  useEffect(() => { latestOverviewRevision.current = overviewRevision; }, [overviewRevision]);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (overviewRevisionOverride?: string | null) => {
     loadController.current?.abort();
     const controller = new AbortController();
     loadController.current = controller;
     const requestId = ++loadRequest.current;
-    const revisionAtStart = latestUploadRevision.current;
-    attemptedUpload.current = revisionAtStart;
+    const uploadRevisionAtStart = latestUploadRevision.current;
+    const overviewRevisionAtStart = overviewRevisionOverride ?? latestOverviewRevision.current;
+    attemptedUpload.current = uploadRevisionAtStart;
+    attemptedOverviewRevision.current = overviewRevisionAtStart;
     setLoading(true);
     setError(null);
     try {
       const loaded = await priceRequest<OfferPositionsResult>(`/price-comparison/offers/${encodeURIComponent(source)}/positions`, { signal: controller.signal });
       if (requestId !== loadRequest.current) return;
       setData(loaded);
-      setAcknowledgedUpload(revisionAtStart);
+      setAcknowledgedUpload(uploadRevisionAtStart);
+      setAcknowledgedOverviewRevision(overviewRevisionAtStart);
       setDiscount(String(loaded.offer.discount ?? 0));
       setOfferType(loaded.offer.offer_type);
       setAlignNetto(Boolean(loaded.offer.align_netto));
@@ -1266,7 +1362,7 @@ function OfferDetails({ detailRef, source, onClose, onMutation, uploadRevision, 
       setSelectedArticles(new Set());
     } catch (loadError) {
       if (requestId === loadRequest.current && !isAbortError(loadError)) {
-        if (revisionAtStart && loadError instanceof PriceComparisonError && loadError.status === 404) {
+        if ((uploadRevisionAtStart || overviewRevisionAtStart) && loadError instanceof PriceComparisonError && loadError.status === 404) {
           closeRef.current();
           return;
         }
@@ -1304,8 +1400,10 @@ function OfferDetails({ detailRef, source, onClose, onMutation, uploadRevision, 
   }, [hasUnsavedChanges, onUploadBlock]);
 
   useEffect(() => {
-    if (uploadRevision !== acknowledgedUpload && uploadRevision !== attemptedUpload.current && !hasUnsavedChanges && !saving && !loading) void load();
-  }, [uploadRevision, acknowledgedUpload, hasUnsavedChanges, saving, loading, load]);
+    const uploadChanged = uploadRevision !== acknowledgedUpload && uploadRevision !== attemptedUpload.current;
+    const overviewChanged = overviewRevision !== acknowledgedOverviewRevision && overviewRevision !== attemptedOverviewRevision.current;
+    if (active && !overviewRefreshing && (uploadChanged || overviewChanged) && !hasUnsavedChanges && !saving && !loading) void load();
+  }, [active, uploadRevision, acknowledgedUpload, overviewRevision, acknowledgedOverviewRevision, overviewRefreshing, hasUnsavedChanges, saving, loading, load]);
 
   const offerColumns = useMemo(() => visibleColumns(data?.columns ?? []), [data?.columns]);
 
@@ -1315,11 +1413,13 @@ function OfferDetails({ detailRef, source, onClose, onMutation, uploadRevision, 
     setSaving(true);
     setError(null);
     try {
-      await priceRequest(`/price-comparison/offers/${encodeURIComponent(source)}`, {
+      const result = await priceRequest<{ revision: string }>(`/price-comparison/offers/${encodeURIComponent(source)}`, {
         method: "PATCH",
         body: JSON.stringify({ expected_revision: data.revision, ...payload }),
       });
-      await Promise.all([load(), onMutation()]);
+      latestOverviewRevision.current = result.revision;
+      attemptedOverviewRevision.current = result.revision;
+      await Promise.all([load(result.revision), onMutation()]);
     } catch (saveError) {
       setError(mutationErrorMessage(saveError));
     } finally {
@@ -1382,6 +1482,9 @@ function OfferDetails({ detailRef, source, onClose, onMutation, uploadRevision, 
   }
 
   const comparisonQuality = offerComparisonQualityPresentation(data?.offer.comparison_quality);
+  const detailNeedsRefresh = uploadRevision !== acknowledgedUpload
+    || overviewRevision !== acknowledgedOverviewRevision
+    || overviewRefreshing;
 
   return (
     <section ref={detailRef} className="offer-detail" aria-label="Angebotsdetails" tabIndex={-1}>
@@ -1390,15 +1493,20 @@ function OfferDetails({ detailRef, source, onClose, onMutation, uploadRevision, 
           <span className="price-kicker">Angebot bearbeiten</span>
           <h3>{data?.offer.project || "Angebot"}</h3>
           <p>{data?.offer.offer_number || source}</p>
-          {data ? <div className="offer-detail-comparison"><span>Preisniveau <strong className={signedDeviationClass(data.offer.price_change)}>{formatPercent(data.offer.price_change)}</strong></span><span>Ø Positionsabweichung <strong className={signedDeviationClass(data.offer.price_change_positions)}>{formatPercent(data.offer.price_change_positions)}</strong></span>{comparisonQuality.summary ? <small className="offer-detail-quality" tabIndex={0} title={comparisonQuality.tooltip ?? undefined} aria-label={comparisonQuality.tooltip ?? undefined}>{comparisonQuality.summary}</small> : null}</div> : null}
+          {data ? detailNeedsRefresh
+            ? <div className="offer-detail-comparison is-pending" role="status"><LoaderCircle className="is-spinning" size={13} aria-hidden="true" /><span>Preisniveau wird aktualisiert</span></div>
+            : <div className="offer-detail-comparison"><span>Preisniveau <strong className={signedDeviationClass(data.offer.price_change)}>{formatPercent(data.offer.price_change)}</strong></span><span>Ø Positionsabweichung <strong className={signedDeviationClass(data.offer.price_change_positions)}>{formatPercent(data.offer.price_change_positions)}</strong></span>{comparisonQuality.summary ? <small className="offer-detail-quality" tabIndex={0} title={comparisonQuality.tooltip ?? undefined} aria-label={comparisonQuality.tooltip ?? undefined}>{comparisonQuality.summary}</small> : null}</div>
+            : null}
         </div>
         <button className="price-icon-button" type="button" aria-label="Angebotsdetails schließen" title="Schließen" disabled={saving} onClick={() => {
           if (!hasUnsavedChanges || window.confirm("Ungespeicherte Angebotsänderungen verwerfen und zur Übersicht zurückkehren?")) onClose();
         }}><X size={18} /></button>
       </header>
-      {uploadRevision !== acknowledgedUpload ? <InlineNotice tone="info" action={<button className="price-button" type="button" disabled={saving || loading} onClick={() => {
+      {detailNeedsRefresh ? <InlineNotice tone="info" action={<button className="price-button" type="button" disabled={saving || loading || overviewRefreshing} onClick={() => {
         if (!hasUnsavedChanges || window.confirm("Die Angebotsdaten neu laden und Ihre ungespeicherten Änderungen verwerfen?")) void load();
-      }}><RefreshCw size={16} /> Angebot neu laden</button>}>Neue Angebote wurden hochgeladen. Ihre offene Bearbeitung bleibt erhalten; Vergleichspreise können sich geändert haben.</InlineNotice> : null}
+      }}><RefreshCw size={16} /> Angebot neu laden</button>}>{overviewRevision !== acknowledgedOverviewRevision || overviewRefreshing
+          ? "Die Angebotsübersicht wurde geändert. Ihre offene Bearbeitung bleibt erhalten; Angebotsart und Preisniveau können sich geändert haben."
+          : "Neue Angebote wurden hochgeladen. Ihre offene Bearbeitung bleibt erhalten; Vergleichspreise können sich geändert haben."}</InlineNotice> : null}
       {error ? <InlineNotice tone="error" action={<RetryButton onClick={() => { void load(); }} />}>{error}</InlineNotice> : null}
       {loading && !data ? <LoadingState label="Angebotspositionen werden geladen" /> : data ? (
         <>
@@ -2383,7 +2491,10 @@ function OfferTypeSelect({ source, type, label, disabled, saving, onChange }: { 
   );
 }
 
-function OfferPriceLevel({ value }: { value: number | null }) {
+function OfferPriceLevel({ value, pending = false }: { value: number | null; pending?: boolean }) {
+  if (pending) {
+    return <span className="offer-price-level is-pending" aria-label="Preisniveau wird aktualisiert"><span aria-hidden="true">…</span></span>;
+  }
   const presentation = offerPriceLevelPresentation(value);
   const displayValue = offerPriceLevelDisplayValue(value, formatPercent(value));
   const accessibleLabel = presentation.tone === "none"

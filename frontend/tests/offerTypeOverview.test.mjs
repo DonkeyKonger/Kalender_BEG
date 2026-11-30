@@ -364,7 +364,29 @@ test("returning to a cached offers view retries its last failed refresh", async 
   assert.equal(offerTypeControls(recovered)[0].props.source, "Recovered.pdf");
 });
 
-test("changing a type PATCHes only offer_type with the current revision, locks duplicates and reloads", async (t) => {
+test("a generic list error blocks mutations until a successful retry refreshes the revision", async (t) => {
+  const requester = queuedRequester();
+  const harness = createHarness(t, requester);
+  let tree = await loadInitialOffers(harness, requester, offersResult("revision-a", [offer("Cached-error.pdf")]));
+
+  harness.setProperties({ active: false });
+  harness.render();
+  harness.setProperties({ active: true });
+  harness.render();
+  requester.requests[1].pending.reject(new Error("Zeitüberschreitung"));
+  await settle();
+  tree = harness.render();
+  assert.equal(offerTypeControls(tree)[0].props.disabled, true, "an unverified cached revision must not be used for a write");
+
+  const notice = findNode(tree, (node) => typeof node.type === "function" && node.props?.tone === "error");
+  notice.props.action.props.onClick();
+  requester.requests[2].pending.resolve(offersResult("revision-b", [offer("Cached-error.pdf")]));
+  await settle();
+  tree = harness.render();
+  assert.equal(offerTypeControls(tree)[0].props.disabled, false);
+});
+
+test("a confirmed type is shown before revalidation and the next PATCH uses its revision", async (t) => {
   const requester = queuedRequester();
   const harness = createHarness(t, requester);
   const source = "Angebot / #1.pdf";
@@ -388,27 +410,90 @@ test("changing a type PATCHes only offer_type with the current revision, locks d
 
   requester.requests[1].pending.resolve({ revision: "mutation-revision" });
   await settle();
-  assert.equal(requester.requests.length, 3, "a successful mutation must reload the current overview");
-  requester.requests[2].pending.resolve(offersResult("revision-b", [
-    offer(source, "Folgeangebot"),
-    offer("Zweites.pdf", "Folgeangebot", "Projekt Beta"),
-  ]));
-  await settle();
   tree = harness.render();
-  assert.equal(offerTypeControls(tree)[0].props.type, "Folgeangebot");
+  assert.equal(requester.requests.length, 3, "a successful mutation starts one background revalidation");
+  assert.equal(offerTypeControls(tree)[0].props.type, "Folgeangebot", "the acknowledged type must not wait for the expensive GET");
+  assert.equal(offerTypeControls(tree)[0].props.disabled, false, "another type may be selected after the PATCH acknowledgement");
+  findNode(tree, (node) => node.props?.role === "status" && node.props?.children === "Preisniveaus werden aktualisiert");
+  assert.equal(findAll(tree, (node) => node.props?.label === "Preisniveaus werden aktualisiert").length, 0, "refresh status must not insert a loading row above the list");
+  findNode(tree, (node) => node.props?.pending === true && node.props?.value === 2.5);
+  assert.equal(findNode(tree, (node) => node.props?.className === "offer-list-open").props.disabled, true, "opening a detail must not start a competing metrics request");
   assert.deepEqual(harness.operations, [true, false]);
 
   offerTypeControls(tree)[0].props.onChange("Erstangebot");
   assert.deepEqual(JSON.parse(requester.requests[3].options.body), {
-    expected_revision: "revision-b",
+    expected_revision: "mutation-revision",
     offer_type: "Erstangebot",
-  }, "the next mutation must use the revision returned by the reload");
+  }, "the next mutation must use the latest confirmed revision without waiting for the GET");
+  assert.equal(requester.requests[2].options.signal.aborted, false, "the CPU-heavy GET is coalesced instead of being replaced in parallel");
   requester.requests[3].pending.resolve({ revision: "mutation-revision-2" });
   await settle();
+  assert.equal(requester.requests.length, 4, "the running revalidation is allowed to finish instead of starting a parallel GET");
+  requester.requests[2].pending.resolve(offersResult("revision-stale", [offer(source, "Folgeangebot")]));
+  await settle();
+  assert.equal(requester.requests.length, 5, "exactly one newest revalidation follows the stale in-flight GET");
+  tree = harness.render();
+  assert.equal(offerTypeControls(tree)[0].props.type, "Erstangebot", "the stale GET cannot roll back the second acknowledgement");
   requester.requests[4].pending.resolve(offersResult("revision-c", [offer(source)]));
   await settle();
+  tree = harness.render();
+  assert.equal(offerTypeControls(tree)[0].props.type, "Erstangebot");
+  assert.equal(findAll(tree, (node) => node.props?.role === "status" && node.props?.children === "Preisniveaus werden aktualisiert").length, 0);
   assert.deepEqual(harness.operations, [true, false, true, false]);
   assert.deepEqual(harness.backgroundMutations, [], "mounted mutations reload locally without notifying the parent");
+});
+
+test("a failed background refresh keeps the confirmed type and exposes an explicit retry", async (t) => {
+  const requester = queuedRequester();
+  const harness = createHarness(t, requester);
+  let tree = await loadInitialOffers(harness, requester, offersResult("revision-a", [offer("Refresh.pdf")]));
+
+  offerTypeControls(tree)[0].props.onChange("Folgeangebot");
+  requester.requests[1].pending.resolve({ revision: "revision-saved" });
+  await settle();
+  requester.requests[2].pending.reject(new Error("Zeitüberschreitung"));
+  await settle();
+  tree = harness.render();
+
+  assert.equal(offerTypeControls(tree)[0].props.type, "Folgeangebot", "a failed GET must not roll back a confirmed write");
+  assert.equal(offerTypeControls(tree)[0].props.disabled, false, "a derived-data failure does not make the confirmed revision unusable");
+  findNode(tree, (node) => node.props?.pending === true && node.props?.value === 2.5);
+  findNode(tree, (node) => node.props?.role === "status" && node.props?.children === "Preisniveau-Aktualisierung ausstehend");
+  const visibleRefreshStatus = findNode(tree, (node) => node.props?.className === "offer-list-level-status");
+  assert.match(JSON.stringify(visibleRefreshStatus.props.children), /Aktualisierung ausstehend/);
+  assert.equal(findAll(visibleRefreshStatus, (node) => node.props?.className?.includes?.("is-spinning")).length, 0, "a failed GET must not keep a false running spinner");
+  const notice = findNode(tree, (node) => typeof node.type === "function" && node.props?.tone === "error");
+  assert.match(String(notice.props.children), /Angebotsart wurde gespeichert.*Preisniveaus konnten nicht aktualisiert/);
+
+  notice.props.action.props.onClick();
+  assert.equal(requester.requests.length, 4);
+  requester.requests[3].pending.resolve(offersResult("revision-current", [offer("Refresh.pdf", "Folgeangebot")]));
+  await settle();
+  tree = harness.render();
+  assert.equal(findAll(tree, (node) => node.props?.pending === true && node.props?.value === 2.5).length, 0);
+});
+
+test("a failed second PATCH cannot be hidden by the first save's stale revalidation", async (t) => {
+  const requester = queuedRequester();
+  const harness = createHarness(t, requester);
+  let tree = await loadInitialOffers(harness, requester, offersResult("revision-a", [offer("Conflict-after-save.pdf")]));
+
+  offerTypeControls(tree)[0].props.onChange("Folgeangebot");
+  requester.requests[1].pending.resolve({ revision: "revision-first-save" });
+  await settle();
+  tree = harness.render();
+  offerTypeControls(tree)[0].props.onChange("Verhandeltes Angebot");
+  requester.requests[3].pending.reject(new OfferTypePriceComparisonError(409, "Konflikt"));
+  await settle();
+  requester.requests[2].pending.reject(new Error("alter Refresh fehlgeschlagen"));
+  await settle();
+  tree = harness.render();
+
+  assert.equal(requester.requests.length, 4, "the failed PATCH must not schedule a replacement GET automatically");
+  assert.equal(offerTypeControls(tree)[0].props.type, "Folgeangebot", "only the first confirmed value is shown");
+  const notice = findNode(tree, (node) => typeof node.type === "function" && node.props?.tone === "error");
+  assert.match(String(notice.props.children), /Datenstand wurde zwischenzeitlich geändert/);
+  assert.doesNotMatch(String(notice.props.children), /Angebotsart wurde gespeichert/);
 });
 
 test("selecting the unchanged type is a no-op", async (t) => {
@@ -436,6 +521,7 @@ test("a 409 is shown without replaying the PATCH or reloading", async (t) => {
   assert.deepEqual(harness.operations, [true, false]);
   const notice = findNode(tree, (node) => typeof node.type === "function" && node.props?.tone === "error");
   assert.match(String(notice.props.children), /Datenstand wurde zwischenzeitlich geändert/);
+  assert.equal(offerTypeControls(tree)[0].props.type, "Erstangebot", "a failed PATCH is never shown as saved");
   assert.equal(offerTypeControls(tree)[0].props.disabled, true);
 });
 
@@ -452,6 +538,31 @@ test("unmount after PATCH prevents the reload while balancing the operation coun
   assert.equal(requester.requests.length, 2, "an unmounted view must not start a list reload");
   assert.deepEqual(harness.operations, [true, false]);
   assert.deepEqual(harness.backgroundMutations, ["mutation-after-unmount"]);
+});
+
+test("switching tabs during a PATCH defers the expensive refresh until the offers tab returns", async (t) => {
+  const requester = queuedRequester();
+  const harness = createHarness(t, requester);
+  let tree = await loadInitialOffers(harness, requester, offersResult("revision-a", [offer("Tabwechsel.pdf")]));
+  offerTypeControls(tree)[0].props.onChange("Folgeangebot");
+
+  harness.setProperties({ active: false });
+  harness.render();
+  requester.requests[1].pending.resolve({ revision: "revision-hidden-save" });
+  await settle();
+  assert.deepEqual(harness.backgroundMutations, ["revision-hidden-save"], "other active price views receive the confirmed revision");
+  harness.setProperties({ uploadRevision: "revision-hidden-save" });
+  harness.render();
+  assert.equal(requester.requests.length, 2, "the hidden retained view must not start the heavy GET");
+
+  harness.setProperties({ active: true });
+  tree = harness.render();
+  assert.equal(offerTypeControls(tree)[0].props.type, "Folgeangebot", "the confirmed badge survives the tab switch");
+  assert.equal(requester.requests.length, 3, "returning starts one current overview request");
+  requester.requests[2].pending.resolve(offersResult("revision-current", [offer("Tabwechsel.pdf", "Folgeangebot")]));
+  await settle();
+  tree = harness.render();
+  assert.equal(findAll(tree, (node) => node.props?.role === "status" && node.props?.children === "Preisniveaus werden aktualisiert").length, 0);
 });
 
 test("a filter GET overtaken during PATCH cannot replace the current filtered reload", async (t) => {

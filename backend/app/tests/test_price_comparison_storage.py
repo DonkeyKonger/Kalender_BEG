@@ -15,6 +15,7 @@ from app.services.price_comparison_storage import (
     safe_name,
     save_state,
     snapshot,
+    snapshot_after_state_write,
 )
 
 
@@ -340,6 +341,22 @@ class SnapshotGraph(FakeGraph):
         self.calls.append(("CONTENT", path))
         return self.contents[path.split("/items/")[1].split("/")[0]], "application/json"
 
+    def put_content(self, path, raw, *, if_match=None, if_none_match=None):
+        self.calls.append(("PUT", path, if_match, if_none_match))
+        item_id = path.split("/items/", 1)[1].split("/", 1)[0]
+        for children in self.children.values():
+            for item in children:
+                if item.get("id") != item_id:
+                    continue
+                assert if_none_match is None
+                assert if_match == item["eTag"]
+                item["eTag"] = item["eTag"] + "-next"
+                item["size"] = len(raw)
+                item["lastModifiedDateTime"] = "2026-11-23T00:01:00Z"
+                self.contents[item_id] = raw
+                return dict(item)
+        raise AssertionError("PUT targeted an unknown fake Graph item")
+
 
 @pytest.fixture
 def snapshot_graph():
@@ -369,6 +386,31 @@ def test_graph_snapshot_reads_current_versions_without_repeating_shared_discover
     assert all(call[0] == "GET" and "/children?" in call[1] for call in graph.calls)
     assert sum("/calendar-root/children?" in call[1] for call in graph.calls) == 1
     assert sum("/id-Preisvergleich/children?" in call[1] for call in graph.calls) == 1
+
+
+def test_saved_state_metadata_advances_revision_without_another_inventory(snapshot_graph):
+    graph = snapshot_graph
+    graph.add_file("offers", "offer.pdf", b"pdf")
+    graph.add_file("cache", STATE_NAME, b'{"version":1}', version="state-v1")
+    store = graph_store(graph)
+    before = snapshot(store)
+    before.state["offer_types"]["offer.pdf"] = "Folgeangebot"
+    graph.calls.clear()
+
+    saved_file = save_state(store, before)
+    advanced = snapshot_after_state_write(before, saved_file)
+
+    put_calls = [call for call in graph.calls if call[0] == "PUT"]
+    assert len(put_calls) == 1
+    assert put_calls[0][2:] == ("state-v1", None)
+    assert saved_file.version == "state-v1-next"
+    assert advanced.state_file == saved_file
+    assert advanced.revision != before.revision
+    assert not any("/children?" in call[1] for call in graph.calls if call[0] == "GET")
+
+    current = snapshot(graph_store(graph))
+    assert current.state["offer_types"] == {"offer.pdf": "Folgeangebot"}
+    assert current.revision == advanced.revision
 
 
 def test_graph_snapshot_independent_directories_load_concurrently(snapshot_graph):

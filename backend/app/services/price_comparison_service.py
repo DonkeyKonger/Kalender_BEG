@@ -50,6 +50,7 @@ from app.services.price_comparison_storage import (
     safe_name,
     save_state,
     snapshot,
+    snapshot_after_state_write,
 )
 
 SOURCE_VERSION = "4ed988f"
@@ -1035,8 +1036,35 @@ class PriceComparisonService:
             save_state(self.store, snap)
             return {"revision": snapshot(self.store).revision}
 
+    def _update_offer_type(self, source, offer_type, expected_revision, db=None):
+        """Persist one metadata-only type change without preparing all prices."""
+
+        with self._mutation_lock(db):
+            snap = snapshot(self.store)
+            require_revision(snap, expected_revision)
+            imported = self.import_frames(snap)
+            if source not in {
+                candidate.name for candidate in self._offer_sources(snap, imported)
+            }:
+                raise HTTPException(404, "Angebot im Preisvergleich nicht gefunden.")
+            if offer_type not in OFFER_TYPES:
+                raise HTTPException(422, "Ungültige Angebotsart.")
+            snap.state["offer_types"][source] = offer_type
+            self.refresh_metrics(snap)
+            state_file = save_state(self.store, snap)
+            saved = snapshot_after_state_write(snap, state_file)
+            return {"revision": saved.revision}
+
     def update_offer(self, source, patch, expected_revision, db=None):
         safe_name(source)
+
+        if set(patch) == {"offer_type"}:
+            return self._update_offer_type(
+                source,
+                patch["offer_type"],
+                expected_revision,
+                db,
+            )
 
         def apply(snap):
             current = self.load(snap)

@@ -21,6 +21,7 @@ from app.core.database import get_db
 from app.models.enums import UserRole
 from app.services import price_comparison_core as core
 from app.services import price_comparison_metrics as metrics
+from app.services import price_comparison_service as service_module
 from app.services.price_comparison_service import PriceComparisonService
 from app.services.price_comparison_storage import (
     ONLINE_IMPORT_NAME,
@@ -1374,6 +1375,183 @@ def test_price_affecting_offer_updates_refresh_all_sources(context, monkeypatch,
     assert calls == [{"as_of": service._metrics_day()}]
     later = next(o for o in response.json()["offers"] if o["source"] == "Angebot-2.pdf")
     assert later["price_change"] == 3.0
+
+
+def test_offer_type_only_patch_skips_full_price_load_and_second_snapshot(
+    context,
+    monkeypatch,
+):
+    client, service, _ = context
+    seed(client)
+    expected_revision = snapshot(service.store).revision
+    snapshot_calls = []
+    writes = []
+    original_snapshot = service_module.snapshot
+    original_write = service.store.write
+
+    def counted_snapshot(store):
+        snapshot_calls.append(store)
+        return original_snapshot(store)
+
+    def counted_write(kind, name, raw, previous):
+        writes.append((kind, name))
+        return original_write(kind, name, raw, previous)
+
+    monkeypatch.setattr(service_module, "snapshot", counted_snapshot)
+    monkeypatch.setattr(service.store, "write", counted_write)
+    monkeypatch.setattr(
+        service,
+        "load",
+        lambda *_args, **_kwargs: pytest.fail("type-only patch loaded all price data"),
+    )
+
+    response = client.patch(
+        "/api/price-comparison/offers/Angebot.pdf",
+        json={
+            "expected_revision": expected_revision,
+            "offer_type": "Folgeangebot",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert len(snapshot_calls) == 1
+    assert writes == [("cache", STATE_NAME)]
+    current = original_snapshot(service.store)
+    assert current.state["offer_types"] == {"Angebot.pdf": "Folgeangebot"}
+    assert current.revision == response.json()["revision"]
+    stale = client.patch(
+        "/api/price-comparison/offers/Angebot.pdf",
+        json={
+            "expected_revision": expected_revision,
+            "offer_type": "Verhandeltes Angebot",
+        },
+    )
+    assert stale.status_code == 409
+    assert original_snapshot(service.store).state["offer_types"] == {
+        "Angebot.pdf": "Folgeangebot"
+    }
+
+
+def test_offer_type_fast_path_uses_validated_import_source_catalog(context, monkeypatch):
+    client, service, _ = context
+    seed(client)
+    service.store.write("offers", "Extra.pdf", offer_pdf(number="EXTRA-1"), None)
+    install_online_import(service)
+    monkeypatch.setattr(
+        service,
+        "load",
+        lambda *_args, **_kwargs: pytest.fail("type-only patch loaded all price data"),
+    )
+
+    current = snapshot(service.store)
+    physical = client.patch(
+        "/api/price-comparison/offers/Angebot.pdf",
+        json={"expected_revision": current.revision, "offer_type": "Folgeangebot"},
+    )
+    assert physical.status_code == 200, physical.text
+
+    virtual = client.patch(
+        "/api/price-comparison/offers/Virtual.pdf",
+        json={
+            "expected_revision": physical.json()["revision"],
+            "offer_type": "Verhandeltes Angebot",
+        },
+    )
+    assert virtual.status_code == 200, virtual.text
+
+    excluded = client.patch(
+        "/api/price-comparison/offers/Extra.pdf",
+        json={
+            "expected_revision": virtual.json()["revision"],
+            "offer_type": "Folgeangebot",
+        },
+    )
+    assert excluded.status_code == 404
+    unknown = client.patch(
+        "/api/price-comparison/offers/Unknown.pdf",
+        json={
+            "expected_revision": virtual.json()["revision"],
+            "offer_type": "Folgeangebot",
+        },
+    )
+    assert unknown.status_code == 404
+    state = snapshot(service.store).state
+    assert state["offer_types"] == {
+        "Angebot.pdf": "Folgeangebot",
+        "Virtual.pdf": "Verhandeltes Angebot",
+    }
+
+
+def test_offer_type_fast_path_rejects_invalid_import_and_type(
+    context,
+):
+    client, service, _ = context
+    seed(client)
+    service.store.write("offers", "Extra.pdf", offer_pdf(number="EXTRA-1"), None)
+    install_online_import(service)
+    imported = snapshot(service.store)
+    payload = imported.find_cache(ONLINE_IMPORT_NAME)
+    service.store.write("cache", ONLINE_IMPORT_NAME, b"broken", payload)
+    current = snapshot(service.store)
+
+    invalid_import = client.patch(
+        "/api/price-comparison/offers/Angebot.pdf",
+        json={"expected_revision": current.revision, "offer_type": "Folgeangebot"},
+    )
+    assert invalid_import.status_code == 422
+    assert snapshot(service.store).state["offer_types"] == {}
+
+    # The route schema rejects unsupported values without persisting anything.
+    invalid_type = client.patch(
+        "/api/price-comparison/offers/Angebot.pdf",
+        json={"expected_revision": current.revision, "offer_type": "Sonderangebot"},
+    )
+    assert invalid_type.status_code == 422
+
+
+def test_offer_type_fast_path_racing_source_edit_conflicts_on_followup(
+    context,
+    monkeypatch,
+):
+    client, service, _ = context
+    seed(client)
+    expected_revision = snapshot(service.store).revision
+    original_write = service.store.write
+    raced = False
+
+    def racing_write(kind, name, raw, previous):
+        nonlocal raced
+        if kind == "cache" and name == STATE_NAME and not raced:
+            raced = True
+            source = next(
+                item for item in service.store.list("offers") if item.name == "Angebot.pdf"
+            )
+            original_write(
+                "offers",
+                source.name,
+                offer_pdf(number="TEST-1", price="11,00"),
+                source,
+            )
+        return original_write(kind, name, raw, previous)
+
+    monkeypatch.setattr(service.store, "write", racing_write)
+    changed = client.patch(
+        "/api/price-comparison/offers/Angebot.pdf",
+        json={"expected_revision": expected_revision, "offer_type": "Folgeangebot"},
+    )
+    assert changed.status_code == 200, changed.text
+    current = snapshot(service.store)
+    assert changed.json()["revision"] != current.revision
+
+    followup = client.patch(
+        "/api/price-comparison/offers/Angebot.pdf",
+        json={
+            "expected_revision": changed.json()["revision"],
+            "offer_type": "Verhandeltes Angebot",
+        },
+    )
+    assert followup.status_code == 409
+    assert snapshot(service.store).state["offer_types"]["Angebot.pdf"] == "Folgeangebot"
 
 
 def test_offer_type_change_and_upload_refresh_all_offer_metrics(context, monkeypatch):

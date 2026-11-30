@@ -655,6 +655,29 @@ def get_price_storage(config=settings):
     return GraphPriceStorage(config)
 
 
+def _snapshot_revision(
+    files: list[StoredFile],
+    cache_files: list[StoredFile],
+    state: dict,
+) -> str:
+    referenced_cache = {
+        state["online_import"]["payload_name"]
+        if state.get("online_import") is not None
+        else None
+    }
+    identities = [
+        (file.kind, file.name, file.version)
+        for file in files + cache_files
+        if file.kind != "cache"
+        or file.name == STATE_NAME
+        or file.name in LEGACY_SETTINGS
+        or file.name in referenced_cache
+    ]
+    return hashlib.sha256(
+        json.dumps(sorted(identities), ensure_ascii=False).encode()
+    ).hexdigest()
+
+
 def snapshot(store) -> Snapshot:
     inventory = (
         store.snapshot_files()
@@ -732,22 +755,7 @@ def snapshot(store) -> Snapshot:
         raise HTTPException(
             422, "Gespeicherter Online-Preisvergleich-Import ist ungültig."
         ) from exc
-    referenced_cache = {
-        state["online_import"]["payload_name"]
-        if state["online_import"] is not None
-        else None
-    }
-    identities = [
-        (f.kind, f.name, f.version)
-        for f in files + cache_files
-        if f.kind != "cache"
-        or f.name == STATE_NAME
-        or f.name in LEGACY_SETTINGS
-        or f.name in referenced_cache
-    ]
-    revision = hashlib.sha256(
-        json.dumps(sorted(identities), ensure_ascii=False).encode()
-    ).hexdigest()
+    revision = _snapshot_revision(files, cache_files, state)
     return Snapshot(files, state, state_file, revision, cache_files)
 
 
@@ -756,9 +764,31 @@ def require_revision(snap: Snapshot, expected: str):
         raise conflict()
 
 
-def save_state(store, snap: Snapshot):
+def snapshot_after_state_write(snap: Snapshot, state_file: StoredFile) -> Snapshot:
+    """Advance only the state-file identity after a successful CAS write.
+
+    The source inventory is the fresh inventory already checked under the
+    mutation lock. A later request still obtains its own fresh inventory, so an
+    external source edit racing this write produces a normal revision conflict.
+    """
+
+    if state_file.kind != "cache" or state_file.name != STATE_NAME:
+        raise ValueError("expected the persisted price-comparison state file")
+    cache_files = [
+        item for item in snap.cache_files if item.name != STATE_NAME
+    ] + [state_file]
+    return Snapshot(
+        list(snap.files),
+        snap.state,
+        state_file,
+        _snapshot_revision(snap.files, cache_files, snap.state),
+        cache_files,
+    )
+
+
+def save_state(store, snap: Snapshot) -> StoredFile:
     data = json.dumps(snap.state, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
-    store.write("cache", STATE_NAME, data, snap.state_file)
+    return store.write("cache", STATE_NAME, data, snap.state_file)
 
 
 @contextmanager
