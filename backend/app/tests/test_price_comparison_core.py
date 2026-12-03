@@ -474,8 +474,10 @@ def test_percent_metrics_match_extracted_legacy_and_freeze_is_stationary() -> No
 
 
 def test_article_history_statistics_and_export_frame() -> None:
+    raw = _raw_prices()
+    offer_date = raw.loc[raw["Quelle"].eq("current.pdf"), "Datum"].iloc[0]
     prepared = core.prepare_prices(
-        _raw_prices(),
+        raw,
         _datanorm_frame(),
         {},
         {},
@@ -485,7 +487,8 @@ def test_article_history_statistics_and_export_frame() -> None:
     history = core.article_history("006047611", prepared, ["Erstangebot"])
     assert len(history) == 3
     assert history.iloc[0]["Quelle"] == "current.pdf"
-    assert history.iloc[0]["Monat"] == pd.Timestamp.now().strftime("%Y-%m")
+    # The offer is ten days old and can belong to the previous month or year.
+    assert history.iloc[0]["Monat"] == offer_date.strftime("%Y-%m")
 
     stats = core.article_statistics(
         "6047611", _datanorm_frame(), prepared, ["Erstangebot"]
@@ -508,6 +511,32 @@ def test_article_history_statistics_and_export_frame() -> None:
     current = exported[exported["Quelle"].eq("current.pdf")].iloc[0]
     assert current["Angebotspreis"] == pytest.approx(30.0)
     assert current["Gesamtpreis (Angebot)"] == pytest.approx(1234.5)
+
+
+@pytest.mark.parametrize(
+    ("offer_dates", "expected_months"),
+    [
+        (["2026-12-02", "2026-11-22"], ["2026-12", "2026-11"]),
+        (["2027-01-02", "2026-12-23"], ["2027-01", "2026-12"]),
+        (["2024-03-01", "2024-02-29"], ["2024-03", "2024-02"]),
+        (["2026-11-30", "2026-11-20"], ["2026-11", "2026-11"]),
+    ],
+    ids=["month-change", "year-change", "leap-day", "same-month"],
+)
+def test_article_history_and_export_use_offer_months(offer_dates, expected_months) -> None:
+    prices = pd.DataFrame([
+        {"Artikelnummer": "6047611", "Quelle": f"offer-{index}.pdf", "Datum": day,
+         "Preis": 12.0, "Angebotsart": "Erstangebot"}
+        for index, day in reversed(list(enumerate(offer_dates)))
+    ])
+
+    history = core.article_history("6047611", prices, ["Erstangebot"])
+    exported = core.article_export_frame("6047611", prices, ["Erstangebot"])
+
+    assert history["Monat"].tolist() == expected_months
+    assert exported["Monat"].tolist() == expected_months
+    assert history["Quelle"].tolist() == ["offer-0.pdf", "offer-1.pdf"]
+    assert exported["Quelle"].tolist() == ["offer-0.pdf", "offer-1.pdf"]
 
 
 def test_offer_meta_preserves_project_cleanup_and_upload_order() -> None:
