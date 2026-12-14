@@ -97,7 +97,7 @@ from app.services.photo_filename import (
     user_photo_name,
 )
 from app.services.project_folder_service import ProjectFolderService, role_can_access_project_folder
-from app.services.project_folder_template import CURRENT_PROJECT_FOLDER_STRUCTURE_VERSION
+from app.services.project_folder_template import CURRENT_PROJECT_FOLDER_STRUCTURE_VERSION, standard_child_keys_by_name
 from app.services.project_photo_pdf_service import ProjectPhotoPdfService
 from app.services.project_manager_service import ProjectManagerService
 from app.services.project_storage_service import ProjectStorageService
@@ -289,6 +289,13 @@ def list_project_folder_documents(
         drive_id=folder.external_drive_id,
         folder_item_id=folder.external_item_id,
     )
+    if folder.folder_key == "aufmass":
+        version = getattr(getattr(folder, "site", None), "project_folder_structure_version", None)
+        keys = standard_child_keys_by_name(version, folder.folder_key)
+        items = [
+            {**item, "standard_folder_key": keys.get(item["name"])} if item.get("is_folder") else item
+            for item in items
+        ]
     if folder.folder_key == PHOTO_UPLOAD_FOLDER_KEY:
         items = ProjectFolderService(db).add_document_captions(
             site_id=site_id,

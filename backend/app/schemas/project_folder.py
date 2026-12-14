@@ -69,6 +69,7 @@ class ProjectFolderDocumentItem(BaseModel):
     last_modified_date_time: str | None = None
     mime_type: str | None = None
     file_extension: str | None = None
+    standard_folder_key: str | None = None
     is_folder: bool = False
     caption: str | None = None
 

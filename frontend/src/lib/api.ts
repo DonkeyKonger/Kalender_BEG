@@ -21,6 +21,7 @@ import { buildToolMaterialSearchParams, type ToolMaterialListParams } from "./to
 import { fetchWithAuthRefresh } from "./authenticatedFetch";
 import type { WarehouseBooking, WarehouseDirection, WarehouseHistoryDetail, WarehouseHistoryEntry, WarehouseHistoryPage, WarehousePerson, WarehouseReceipt, WarehouseToolPage } from "../types/warehouse";
 import type { MaterialOrderDraft, MaterialOrderForm, MaterialOrderSavePayload } from "./materialOrders";
+import type { KiloPositionCatalog, KiloPositionCreatePayload, KiloPositionCreatedDocument } from "./kiloPositions";
 import { parseContentDispositionFilename, type NamedBlob } from "./namedBlob";
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000/api";
@@ -1300,6 +1301,27 @@ export const api = {
 
   async projectFolders(siteId: number): Promise<ProjectFolder[]> {
     return request<ProjectFolder[]>(`/sites/${siteId}/project-folders`);
+  },
+
+  async kiloPositionCatalog(
+    siteId: number,
+    options: { signal?: AbortSignal; refresh?: boolean } = {},
+  ): Promise<KiloPositionCatalog> {
+    const refresh = options.refresh ? "?refresh=true" : "";
+    return request<KiloPositionCatalog>(
+      `/sites/${encodeURIComponent(String(siteId))}/kilo-positions/catalog${refresh}`,
+      { signal: options.signal },
+    );
+  },
+
+  async createKiloPosition(
+    siteId: number,
+    payload: KiloPositionCreatePayload,
+  ): Promise<KiloPositionCreatedDocument> {
+    return request<KiloPositionCreatedDocument>(
+      `/sites/${encodeURIComponent(String(siteId))}/kilo-positions`,
+      { method: "POST", body: JSON.stringify(payload) },
+    );
   },
 
   async createMaterialOrderDraft(siteId: number): Promise<MaterialOrderDraft> {

@@ -783,6 +783,17 @@ class ProjectStorageService:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Datei nicht gefunden.")
         return drive_item
 
+    def require_direct_child_folder(
+        self, *, drive_id: str | None, root_folder_item_id: str | None,
+        item_id: str, expected_name: str,
+    ) -> None:
+        if not self.config.ms_graph_enabled or not drive_id or not root_folder_item_id:
+            raise HTTPException(400, "Der Projektordner ist noch nicht angebunden.")
+        item = self._get_drive_item(drive_id=drive_id, item_id=item_id)
+        if (not isinstance(item.get("folder"), dict) or item.get("name") != expected_name
+                or _parent_reference_id(item) != root_folder_item_id):
+            raise HTTPException(404, "Der Unterordner für Kilopositionen wurde nicht gefunden.")
+
     def upload_file_to_folder(
         self,
         *,
@@ -791,6 +802,7 @@ class ProjectStorageService:
         filename: str | None,
         content: bytes,
         content_type: str | None = None,
+        rename_on_conflict: bool = False,
     ) -> dict[str, Any]:
         if not self.config.ms_graph_enabled:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "MS_GRAPH_ENABLED is false.")
@@ -804,9 +816,12 @@ class ProjectStorageService:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Dateiname fehlt.")
 
         encoded_filename = quote(safe_filename, safe="")
+        path = f"/drives/{drive_id}/items/{folder_item_id}:/{encoded_filename}:/content"
+        if rename_on_conflict:
+            path += "?@microsoft.graph.conflictBehavior=rename"
         try:
             response = self.graph_client.put_content(
-                f"/drives/{drive_id}/items/{folder_item_id}:/{encoded_filename}:/content",
+                path,
                 content,
                 content_type=content_type,
             )

@@ -1,0 +1,571 @@
+body.kilo-position-dialog-open {
+  overflow: hidden;
+}
+
+.kilo-position-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 360;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  background: rgb(17 33 49 / 74%);
+  backdrop-filter: blur(2px);
+}
+
+.kilo-position-dialog {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  width: min(1240px, calc(100vw - 36px));
+  height: min(94dvh, 960px);
+  overflow: hidden;
+  border: 1px solid #8494a6;
+  border-radius: 6px;
+  background: #e8edf2;
+  box-shadow: 0 24px 70px rgb(3 18 32 / 42%);
+  color: #172534;
+}
+
+.kilo-position-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 58px;
+  padding: 8px 12px 8px 18px;
+  border-bottom: 1px solid #c6d0da;
+  background: #f7f9fb;
+}
+
+.kilo-position-dialog-header span {
+  display: block;
+  color: #637386;
+  font-size: 0.72rem;
+  font-weight: 750;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.kilo-position-dialog-header h2 {
+  margin: 2px 0 0;
+  font-size: 1.08rem;
+}
+
+.kilo-position-icon-button,
+.kilo-position-secondary-button,
+.kilo-position-primary-button,
+.kilo-position-state button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 36px;
+  border: 1px solid #aebac7;
+  border-radius: 3px;
+  background: #fff;
+  color: #23384d;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.kilo-position-icon-button {
+  width: 38px;
+  padding: 0;
+}
+
+.kilo-position-icon-button svg,
+.kilo-position-secondary-button svg,
+.kilo-position-primary-button svg,
+.kilo-position-state button svg {
+  width: 17px;
+  height: 17px;
+}
+
+.kilo-position-icon-button:focus-visible,
+.kilo-position-secondary-button:focus-visible,
+.kilo-position-primary-button:focus-visible,
+.kilo-position-state button:focus-visible,
+.kilo-position-paper input:focus-visible {
+  outline: 3px solid rgb(45 112 177 / 30%);
+  outline-offset: 1px;
+}
+
+.kilo-position-icon-button:disabled,
+.kilo-position-secondary-button:disabled,
+.kilo-position-primary-button:disabled,
+.kilo-position-paper input:disabled {
+  cursor: not-allowed;
+  opacity: 0.58;
+}
+
+.kilo-position-workspace {
+  overflow: auto;
+  padding: 24px;
+}
+
+.kilo-position-paper {
+  width: min(1120px, 100%);
+  min-width: 930px;
+  margin: 0 auto;
+  padding: 32px 38px 28px;
+  border: 1px solid #c4cbd2;
+  background: #fff;
+  box-shadow: 0 4px 18px rgb(29 44 59 / 14%);
+}
+
+.kilo-position-paper-heading {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  padding-bottom: 12px;
+  border-bottom: 2px solid #2d5d8e;
+}
+
+.kilo-position-paper-heading span {
+  color: #6c7d8f;
+  font-size: 0.7rem;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.kilo-position-paper-heading h3 {
+  margin: 1px 0 0;
+  color: #183c62;
+  font-size: 1.6rem;
+}
+
+.kilo-position-paper-heading > strong {
+  color: #526579;
+  font-size: 0.82rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.kilo-position-meta-grid {
+  display: grid;
+  grid-template-columns: minmax(240px, 1.6fr) minmax(150px, 0.8fr) 160px;
+  gap: 12px;
+  margin: 18px 0;
+}
+
+.kilo-position-meta-grid label {
+  display: grid;
+  gap: 5px;
+}
+
+.kilo-position-meta-grid label > span {
+  color: #596a7b;
+  font-size: 0.7rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.kilo-position-paper input {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  border: 1px solid #aeb9c4;
+  border-radius: 2px;
+  background: #fff;
+  color: #172534;
+  padding: 4px 8px;
+  font: inherit;
+  font-size: 0.83rem;
+}
+
+.kilo-position-meta-grid input[readonly] {
+  border-color: #ccd4dc;
+  background: #f4f6f8;
+  color: #34495d;
+}
+
+.kilo-position-catalog-notice {
+  margin: 0 0 12px;
+  border: 1px solid #d5b66d;
+  background: #fff8df;
+  color: #725416;
+  padding: 8px 10px;
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
+.kilo-position-table-scroll {
+  overflow: visible;
+}
+
+.kilo-position-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.kilo-position-table th,
+.kilo-position-table td {
+  border: 1px solid #aeb8c2;
+}
+
+.kilo-position-table thead th {
+  height: 34px;
+  background: #e9eef3;
+  color: #31485f;
+  padding: 5px 7px;
+  font-size: 0.72rem;
+  letter-spacing: 0.03em;
+  text-align: left;
+  text-transform: uppercase;
+}
+
+.kilo-position-table thead th:first-child { width: 44px; text-align: center; }
+.kilo-position-table thead th:nth-child(2) { width: 150px; }
+.kilo-position-table thead th:nth-child(4) { width: 96px; }
+.kilo-position-table thead th:nth-child(5) { width: 64px; }
+.kilo-position-table thead th:nth-child(6) { width: 108px; }
+
+.kilo-position-table tbody th,
+.kilo-position-table tbody td {
+  height: 36px;
+  padding: 2px 5px;
+  background: #fff;
+  font-size: 0.78rem;
+}
+
+.kilo-position-table tbody tr:nth-child(even) th,
+.kilo-position-table tbody tr:nth-child(even) td {
+  background: #fbfcfd;
+}
+
+.kilo-position-table tbody tr.is-catalog-changed th,
+.kilo-position-table tbody tr.is-catalog-changed td {
+  background: #fff6d8;
+}
+
+.kilo-position-row-number {
+  color: #607184;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.kilo-position-table input {
+  height: 29px;
+  border-color: transparent;
+  background: transparent;
+  padding: 3px 5px;
+}
+
+.kilo-position-table input:hover,
+.kilo-position-table input:focus {
+  border-color: #819ab3;
+  background: #fff;
+}
+
+.kilo-position-combobox {
+  position: relative;
+}
+
+.kilo-position-combobox > svg {
+  position: absolute;
+  top: 50%;
+  left: 7px;
+  z-index: 1;
+  width: 13px;
+  height: 13px;
+  color: #8090a1;
+  pointer-events: none;
+  transform: translateY(-50%);
+}
+
+.kilo-position-combobox > input {
+  padding-left: 25px;
+}
+
+.kilo-position-suggestions {
+  position: absolute;
+  top: calc(100% + 3px);
+  left: -6px;
+  z-index: 20;
+  width: max(360px, calc(100% + 120px));
+  max-width: min(520px, 78vw);
+  max-height: 250px;
+  overflow: auto;
+  border: 1px solid #8698aa;
+  border-radius: 3px;
+  background: #fff;
+  box-shadow: 0 10px 24px rgb(24 43 61 / 22%);
+}
+
+.kilo-position-suggestions button {
+  display: grid;
+  grid-template-columns: 105px minmax(0, 1fr) auto;
+  gap: 8px;
+  width: 100%;
+  min-height: 38px;
+  border: 0;
+  border-bottom: 1px solid #e3e8ed;
+  background: #fff;
+  padding: 6px 9px;
+  color: #263b50;
+  font: inherit;
+  font-size: 0.76rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.kilo-position-suggestions button:last-child { border-bottom: 0; }
+.kilo-position-suggestions button:hover,
+.kilo-position-suggestions button.is-active { background: #e8f1fa; }
+.kilo-position-suggestions button strong { color: #1d4f7d; }
+.kilo-position-suggestions button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kilo-position-suggestions button small { color: #607184; }
+.kilo-position-suggestions p { margin: 0; padding: 11px; color: #68798a; }
+
+.kilo-position-unit-cell,
+.kilo-position-weight-cell {
+  color: #33495f;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.kilo-position-unit-cell { text-align: center; }
+
+.kilo-position-total {
+  display: flex;
+  align-items: start;
+  justify-content: flex-end;
+  gap: 18px;
+  margin-top: 16px;
+}
+
+.kilo-position-total > div {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  min-width: 270px;
+  border-bottom: 3px double #304d68;
+  padding: 4px 2px 7px;
+}
+
+.kilo-position-total span {
+  color: #4a5e72;
+  font-size: 0.74rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.kilo-position-total strong {
+  margin-left: auto;
+  font-size: 1.1rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.kilo-position-total p {
+  max-width: 310px;
+  margin: 4px 0 0;
+  color: #68798a;
+  font-size: 0.72rem;
+  line-height: 1.45;
+}
+
+.kilo-position-state {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  min-height: 300px;
+  color: #526679;
+  text-align: center;
+}
+
+.kilo-position-state > svg {
+  width: 28px;
+  height: 28px;
+  margin-bottom: 10px;
+}
+
+.kilo-position-state strong { color: #243a50; }
+.kilo-position-state span { margin-top: 4px; font-size: 0.84rem; }
+.kilo-position-state button { margin-top: 16px; padding: 0 14px; }
+.kilo-position-state.is-error { color: #8d343d; }
+
+.kilo-position-form-error {
+  margin: 0;
+  border-top: 1px solid #e1b7bb;
+  background: #fff0f1;
+  color: #8a3039;
+  padding: 9px 18px;
+  font-size: 0.82rem;
+  font-weight: 650;
+}
+
+.kilo-position-dialog-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 9px;
+  min-height: 54px;
+  padding: 8px 13px;
+  border-top: 1px solid #c5d0da;
+  background: #f7f9fb;
+}
+
+.kilo-position-secondary-button,
+.kilo-position-primary-button {
+  padding: 0 15px;
+}
+
+.kilo-position-primary-button {
+  border-color: #245b96;
+  background: #245b96;
+  color: #fff;
+}
+
+.kilo-position-primary-button:hover:not(:disabled) {
+  border-color: #194775;
+  background: #194775;
+}
+
+.kilo-position-dialog .is-spinning {
+  animation: kilo-position-spin 800ms linear infinite;
+}
+
+@keyframes kilo-position-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (max-width: 720px) {
+  .kilo-position-dialog-backdrop { padding: 0; }
+
+  .kilo-position-dialog {
+    width: 100%;
+    height: 100dvh;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .kilo-position-dialog-header {
+    min-height: 52px;
+    padding: max(6px, env(safe-area-inset-top, 0px)) 8px 6px 11px;
+  }
+
+  .kilo-position-dialog-header h2 { font-size: 1rem; }
+  .kilo-position-workspace { padding: 8px; }
+
+  .kilo-position-paper {
+    width: 100%;
+    min-width: 0;
+    padding: 17px 12px 20px;
+    box-shadow: none;
+  }
+
+  .kilo-position-paper-heading {
+    display: grid;
+    align-items: start;
+    gap: 5px;
+  }
+  .kilo-position-paper-heading h3 { font-size: 1.35rem; }
+  .kilo-position-paper-heading > strong { text-align: left; }
+
+  .kilo-position-meta-grid {
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+
+  .kilo-position-meta-grid label:first-child { grid-column: 1 / -1; }
+  .kilo-position-table-scroll { overflow: visible; }
+  .kilo-position-table,
+  .kilo-position-table tbody { display: block; }
+  .kilo-position-table thead { display: none; }
+
+  .kilo-position-table tbody tr {
+    display: grid;
+    grid-template-columns: 34px minmax(0, 1fr) minmax(0, 1fr);
+    gap: 8px;
+    margin-bottom: 10px;
+    border: 1px solid #b7c1ca;
+    border-radius: 3px;
+    background: #fff;
+    padding: 9px;
+  }
+
+  .kilo-position-table tbody th,
+  .kilo-position-table tbody td,
+  .kilo-position-table tbody tr:nth-child(even) th,
+  .kilo-position-table tbody tr:nth-child(even) td {
+    display: block;
+    height: auto;
+    border: 0;
+    background: transparent;
+    padding: 0;
+  }
+
+  .kilo-position-row-number {
+    grid-column: 1;
+    grid-row: 1 / 4;
+    align-self: stretch;
+    display: grid !important;
+    place-items: start center;
+    border-right: 1px solid #d5dce3 !important;
+    padding-top: 21px !important;
+  }
+
+  .kilo-position-search-cell { grid-column: 2 / -1; }
+  .kilo-position-quantity-cell { grid-column: 2; }
+  .kilo-position-unit-cell { grid-column: 3; text-align: left; }
+  .kilo-position-weight-cell { grid-column: 2 / -1; text-align: left; }
+
+  .kilo-position-table td::before {
+    display: block;
+    margin-bottom: 3px;
+    color: #6a7b8b;
+    content: attr(data-label);
+    font-size: 0.63rem;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+
+  .kilo-position-table input {
+    height: 34px;
+    border-color: #b7c2cc;
+    background: #fff;
+  }
+
+  .kilo-position-suggestions {
+    position: fixed;
+    top: 22%;
+    right: 12px;
+    left: 12px;
+    width: auto;
+    max-width: none;
+    max-height: 52dvh;
+  }
+
+  .kilo-position-suggestions button {
+    grid-template-columns: 90px minmax(0, 1fr) auto;
+    min-height: 44px;
+  }
+
+  .kilo-position-total {
+    display: grid;
+    gap: 8px;
+  }
+
+  .kilo-position-total > div { min-width: 0; }
+  .kilo-position-total p { max-width: none; }
+
+  .kilo-position-dialog-footer {
+    padding-bottom: max(8px, env(safe-area-inset-bottom, 0px));
+  }
+
+  .kilo-position-dialog-footer button {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 42px;
+    padding-inline: 8px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kilo-position-dialog .is-spinning { animation-duration: 1600ms; }
+}

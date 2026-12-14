@@ -14,6 +14,7 @@ from app.api.routes import (
     dashboard,
     exports,
     health,
+    kilo_positions,
     matrix,
     material_orders,
     me,
@@ -105,6 +106,7 @@ def create_app() -> FastAPI:
     app.include_router(payroll_months.router, prefix="/api")
     app.include_router(exports.router, prefix="/api")
     app.include_router(matrix.router, prefix="/api")
+    app.include_router(kilo_positions.router, prefix="/api")
     app.include_router(material_orders.router, prefix="/api")
     app.include_router(me.router, prefix="/api")
 

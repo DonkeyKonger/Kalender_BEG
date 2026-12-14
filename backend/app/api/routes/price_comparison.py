@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import gzip
 import math
 from pathlib import Path
 import re
@@ -14,6 +13,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
 
+from app.api.price_catalog import PriceService as Service, catalog_response, price_service as price_service
 from app.api.dependencies import require_admin, require_roles
 from app.core.database import get_db
 from app.models.enums import UserRole
@@ -21,33 +21,26 @@ from app.models.user import User
 from app.services import price_comparison_core as core
 from app.services import price_comparison_exports as exports
 from app.services.price_comparison_service import (
-    PriceComparisonService, filter_frame, references_to_core,
+    filter_frame, references_to_core,
 )
 from app.services.price_comparison_storage import (
-    MAX_BATCH_BYTES, MAX_FILE_BYTES, get_price_storage, graph_errors, snapshot,
+    MAX_BATCH_BYTES, MAX_FILE_BYTES, snapshot,
 )
 from app.services.price_comparison_upload_queue import (
     PriceComparisonUploadQueue,
     job_to_api,
     wake_price_comparison_upload_worker,
 )
-from app.services.price_comparison_timing import price_timing
 
 router = APIRouter(prefix="/price-comparison", tags=["price-comparison"],
     dependencies=[Depends(require_roles(UserRole.ADMIN, UserRole.PROJECT_MANAGER))])
 PDF_EXPORT_LOCK = Lock()
 
 
-def price_service():
-    with graph_errors():
-        yield PriceComparisonService(get_price_storage())
-
-
 def price_upload_queue():
     yield PriceComparisonUploadQueue()
 
 
-Service = Annotated[PriceComparisonService, Depends(price_service)]
 Database = Annotated[Session, Depends(get_db)]
 UploadQueue = Annotated[PriceComparisonUploadQueue, Depends(price_upload_queue)]
 CurrentPriceUser = Annotated[
@@ -189,24 +182,7 @@ def articles(service: Service, search: Search = "", limit: Limit = 50):
 @router.get("/article-search-index")
 def article_search_index(service: Service, request: Request, known_revision: Search = ""):
     result = service.article_search_index(known_revision)
-    with price_timing("serialization"):
-        payload = json.dumps(result, ensure_ascii=False,
-                             allow_nan=False, separators=(",", ":")).encode("utf-8")
-    headers = {"Cache-Control": "private, no-store", "Vary": "Accept-Encoding"}
-    # Avoid FastAPI recursively copying thousands of already JSON-safe rows.
-    # Compression is scoped to this large index, not unrelated calendar APIs.
-    encodings = {}
-    for encoding in request.headers.get("accept-encoding", "").split(","):
-        name, *parameters = encoding.strip().lower().split(";")
-        try:
-            encodings[name] = next((float(p.strip()[2:]) for p in parameters if p.strip().startswith("q=")), 1.0)
-        except ValueError:
-            encodings[name] = 0.0
-    if len(payload) >= 1024 and encodings.get("gzip", encodings.get("*", 0)) > 0:
-        with price_timing("serialization"):
-            payload = gzip.compress(payload, compresslevel=1, mtime=0)
-        headers["Content-Encoding"] = "gzip"
-    return Response(payload, media_type="application/json", headers=headers)
+    return catalog_response(request, result)
 
 
 @router.get("/articles/{article_number}")

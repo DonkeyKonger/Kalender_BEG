@@ -160,6 +160,7 @@ export type ProjectFolder = {
 export type ProjectFolderDocumentItem = {
   id: string;
   name: string;
+  standard_folder_key?: string | null;
   web_url: string | null;
   size: number | null;
   created_date_time: string | null;

@@ -80,3 +80,11 @@ def get_nested_project_folder_templates(
     if version == CURRENT_PROJECT_FOLDER_STRUCTURE_VERSION:
         return PROJECT_FOLDER_NESTED_TEMPLATE_V2
     raise ValueError(f"Unsupported project folder structure version: {version}")
+
+
+def standard_child_keys_by_name(version: int | None, parent_key: str) -> dict[str, str]:
+    return {
+        child["name"]: child["folder_key"]
+        for child in get_nested_project_folder_templates(version)
+        if child["parent_folder_key"] == parent_key
+    }

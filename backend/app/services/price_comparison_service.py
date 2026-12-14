@@ -40,6 +40,7 @@ from app.services.price_comparison_performance_cache import (
 from app.services.price_comparison_search import (
     build_article_search_index, search_article_index, unicode_casefold_items,
 )
+from app.services.kilo_catalog import build_kilo_catalog
 from app.services.price_comparison_snapshot_cache import read_snapshot, invalidate_read_snapshots
 from app.services.price_comparison_storage import (
     GraphPriceStorage,
@@ -927,6 +928,33 @@ class PriceComparisonService:
         return {"revision": revision,
                 "rows": [row.browser_row() for row in self._article_index(snap, revision=revision)],
                 "casefold": dict(unicode_casefold_items())}
+
+    def kilo_catalog(self, *, fresh=False):
+        """Return the active DATANORM's price-free kilo-position catalogue."""
+
+        if fresh:
+            # Saving a kilo-position document must not trust the short-lived UI
+            # snapshot cache: an external DATANORM switch has to be visible to
+            # the validation performed by that same request.
+            with price_timing("snapshot"):
+                snap = snapshot(self.store)
+        else:
+            snap = self._read_snapshot()
+        revision = self._article_index_revision(snap)
+
+        def build():
+            imported = self.import_frames(snap) if snap.state["active_datanorm"] else None
+            return build_kilo_catalog(self._datanorm_frame(snap, imported))
+
+        rows = price_comparison_cache.get_or_compute(
+            (*self._cache_scope, "kilo-catalog", revision),
+            build,
+        )
+        return {
+            "revision": revision,
+            "rows": [row.to_api() for row in rows],
+            "casefold": dict(unicode_casefold_items()),
+        }
 
     def article(self, article_number, *, offer_types=None):
         data = self.load()

@@ -61,6 +61,7 @@ app = [
   "assets/*.png",
   "import_data/*.xlsx",
   "templates/extra_work/*.pdf",
+  "templates/kilo_positions/*.pdf",
   "templates/project_folders/*.pdf",
   "templates/time_entries/*.xlsx",
 ]

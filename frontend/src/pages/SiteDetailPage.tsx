@@ -1,6 +1,7 @@
 import { ProjectNoteDeleteButton } from "../components/ProjectNoteDeleteButton";
 import { ProjectFolderCreateDialog } from "../components/ProjectFolderCreateDialog";
 import { MaterialOrderDialog } from "../components/MaterialOrderDialog";
+import { KiloPositionDialog } from "../components/KiloPositionDialog";
 import "../components/MaterialOrderEntry.css";
 import { ProjectFolderAccessMenu, type FolderAccessMenuTarget } from "../components/ProjectFolderAccessMenu";
 import { ProjectDocumentFilename } from "../components/ProjectDocumentFilename";
@@ -150,6 +151,7 @@ type SiteHoursComparison = {
 type ProjectFolderNavigationLevel = {
   itemId: string;
   name: string;
+  standardFolderKey: string | null;
   documents: ProjectFolderDocumentList;
 };
 
@@ -2517,6 +2519,7 @@ function ProjectFoldersPanel({
                 documentDrag={documentDrag}
                 key={`${site.id}:${selectedFolder.id}`}
                 siteId={site.id}
+                projectLabel={site.name}
                 folder={selectedFolder}
                 hasSharePointFolder={Boolean(site.project_folder_web_url)}
                 documents={documents}
@@ -2545,6 +2548,7 @@ function ProjectFoldersPanel({
 function ProjectFolderDocumentBrowser({
   documentDrag,
   siteId,
+  projectLabel,
   folder,
   hasSharePointFolder,
   documents,
@@ -2558,6 +2562,7 @@ function ProjectFolderDocumentBrowser({
 }: {
   documentDrag: ProjectDocumentDrag;
   siteId: number;
+  projectLabel: string;
   folder: ProjectFolder;
   hasSharePointFolder: boolean;
   documents: ProjectFolderDocumentList | null;
@@ -2592,6 +2597,8 @@ function ProjectFolderDocumentBrowser({
   const materialOrderResourceCache = materialOrderResourceRef.current.cache;
   const [materialOrderOpen, setMaterialOrderOpen] = useState(false);
   const [materialOrderMessage, setMaterialOrderMessage] = useState<string | null>(null);
+  const [kiloPositionOpen, setKiloPositionOpen] = useState(false);
+  const [kiloPositionMessage, setKiloPositionMessage] = useState<string | null>(null);
   const [createFolderOpen, setCreateFolderOpen] = useState(false);
   const [deletingItemId, setDeletingItemId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -2727,8 +2734,14 @@ function ProjectFolderDocumentBrowser({
       if (!browserMountedRef.current) return;
       setFolderStack((currentStack) => [
         ...currentStack,
-        { itemId: item.id, name: item.name, documents: childDocuments },
+        {
+          itemId: item.id,
+          name: item.name,
+          standardFolderKey: item.standard_folder_key ?? null,
+          documents: childDocuments,
+        },
       ]);
+      setKiloPositionMessage(null);
       resetFileDropState();
       setQuery("");
     } catch (requestError) {
@@ -2744,6 +2757,7 @@ function ProjectFolderDocumentBrowser({
   function handleBackToParentFolder(): void {
     if (folderNavigationPendingRef.current || isUploading || fileDropUploadPendingRef.current) return;
     setFolderStack((currentStack) => currentStack.slice(0, -1));
+    setKiloPositionMessage(null);
     setFolderNavigationError(null);
     resetFileDropState();
     setQuery("");
@@ -2806,6 +2820,10 @@ function ProjectFolderDocumentBrowser({
   } : null, [sourceDocuments, deletedItemIds, renamedItems]);
   const isInSubfolder = Boolean(currentLevel);
   const currentFolderTitle = currentLevel?.name ?? `${folder.sort_order}. ${folder.name}`;
+  const canCreateKiloPosition = canDeleteDocuments
+    && folder.folder_key === "aufmass"
+    && currentLevel?.standardFolderKey === "kilopositionen";
+  const hasDocumentCreateAction = canCreateMaterialOrder || canCreateKiloPosition;
   const normalizedQuery = query.trim().toLowerCase();
   const visibleItems = useMemo(() => {
     if (!currentDocuments) {
@@ -2843,6 +2861,27 @@ function ProjectFolderDocumentBrowser({
       }
     } finally {
       fileDropUploadPendingRef.current = false;
+    }
+  }
+
+  async function refreshKiloPositionListing(folderItemId: string): Promise<void> {
+    setFolderNavigationError(null);
+    setFolderNavigationLoading(true);
+    try {
+      const refreshed = await api.projectFolderItemChildren(siteId, folder.folder_key, folderItemId);
+      if (!browserMountedRef.current) return;
+      setFolderStack((stack) => stack.map((level) => level.itemId === folderItemId
+        ? { ...level, documents: refreshed }
+        : level));
+    } catch (requestError) {
+      if (browserMountedRef.current) {
+        setFolderNavigationError(readApiError(
+          requestError,
+          "Kilopositionen wurden gespeichert, die Dateiliste konnte aber nicht aktualisiert werden. Bitte erneut öffnen.",
+        ));
+      }
+    } finally {
+      if (browserMountedRef.current) setFolderNavigationLoading(false);
     }
   }
 
@@ -2934,7 +2973,7 @@ function ProjectFolderDocumentBrowser({
           <strong>Dateien hier ablegen</strong>
         </div>
       ) : null}
-      <div className={`project-document-browser-header${canCreateMaterialOrder ? " has-material-order-action" : ""}`}>
+      <div className={`project-document-browser-header${hasDocumentCreateAction ? " has-material-order-action" : ""}`}>
         <div className="project-document-browser-title">
           <span>Ordner {folder.sort_order}</span>
           <h3>{currentFolderTitle}</h3>
@@ -2961,6 +3000,16 @@ function ProjectFolderDocumentBrowser({
             >
               <Plus aria-hidden="true" size={15} />
               <span>Neue Lagerbestellung</span>
+            </button>
+          ) : null}
+          {hasSharePointFolder && canCreateKiloPosition ? (
+            <button
+              type="button"
+              className="primary-action project-material-order-create"
+              onClick={() => { setKiloPositionMessage(null); setKiloPositionOpen(true); }}
+            >
+              <Plus aria-hidden="true" size={15} />
+              <span>Kilopositionen erfassen</span>
             </button>
           ) : null}
           {isInSubfolder ? (
@@ -3014,6 +3063,21 @@ function ProjectFolderDocumentBrowser({
             setFolderStack([]);
             setQuery("");
             onRetry();
+          }}
+        />
+      ) : null}
+      {kiloPositionMessage ? <div className="project-record-empty-state is-success" role="status">{kiloPositionMessage}</div> : null}
+      {kiloPositionOpen && currentLevel ? (
+        <KiloPositionDialog
+          siteId={siteId}
+          projectLabel={projectLabel}
+          folderItemId={currentLevel.itemId}
+          onClose={() => setKiloPositionOpen(false)}
+          onCompleted={(document) => {
+            setKiloPositionOpen(false);
+            setKiloPositionMessage(`„${document.name}“ wurde in 2. Kilopositionen abgelegt.`);
+            setQuery("");
+            void refreshKiloPositionListing(currentLevel.itemId);
           }}
         />
       ) : null}
