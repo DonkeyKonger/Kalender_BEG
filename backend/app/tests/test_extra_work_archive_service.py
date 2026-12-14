@@ -1,5 +1,6 @@
 from datetime import date
 
+import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
@@ -73,12 +74,14 @@ def test_signed_extra_work_ticket_is_not_archived():
     assert storage_service.calls == []
 
 
-def test_completed_extra_work_ticket_archives_pdf_with_latest_corrected_dates():
+@pytest.mark.parametrize("folder_version", [1, 2])
+def test_completed_extra_work_ticket_archives_pdf_with_latest_corrected_dates(folder_version):
     db = db_session()
     site = Site(
         site_number="9999",
         name="Testbaustelle",
         project_folder_id="project-root-1",
+        project_folder_structure_version=folder_version,
     )
     ticket = ExtraWorkTicket(
         site=site,
@@ -107,5 +110,6 @@ def test_completed_extra_work_ticket_archives_pdf_with_latest_corrected_dates():
             "project_folder_item_id": "project-root-1",
             "filename": "9999.Z03_260804_Testbaustelle.pdf",
             "content": b"status=billed;order_date=2026-08-04;week=33/2026",
+            "folder_structure_version": folder_version,
         }
     ]

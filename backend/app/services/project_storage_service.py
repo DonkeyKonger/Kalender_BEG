@@ -20,10 +20,10 @@ from app.services.microsoft_graph_client import (
     MicrosoftGraphRequestError,
 )
 from app.services.project_folder_template import (
-    PROJECT_FOLDER_NESTED_TEMPLATE,
-    PROJECT_FOLDER_NESTED_TEMPLATE_BY_KEY,
-    PROJECT_FOLDER_TEMPLATE,
-    PROJECT_FOLDER_TEMPLATE_BY_KEY,
+    CURRENT_PROJECT_FOLDER_STRUCTURE_VERSION,
+    LEGACY_PROJECT_FOLDER_STRUCTURE_VERSION,
+    get_nested_project_folder_templates,
+    get_project_folder_templates,
 )
 
 PROJECT_FOLDER_STATUS_DISABLED = "disabled"
@@ -165,19 +165,23 @@ class ProjectStorageService:
 
         subfolders = []
         top_level_folders: dict[str, dict[str, Any]] = {}
-        for template in PROJECT_FOLDER_TEMPLATE:
+        for template in get_project_folder_templates(CURRENT_PROJECT_FOLDER_STRUCTURE_VERSION):
             folder_name = _project_subfolder_name(template)
             created = self._create_folder(root_folder_id, folder_name)
             top_level_folders[str(template["folder_key"])] = created
             subfolders.append(
                 {
+                    "folder_key": template["folder_key"],
                     "sort_order": template["sort_order"],
                     "name": folder_name,
                     "id": created.get("id"),
                     "web_url": created.get("webUrl"),
                 }
             )
-        nested_subfolders = self._ensure_nested_project_folders(top_level_folders)
+        nested_subfolders = self._ensure_nested_project_folders(
+            top_level_folders,
+            folder_structure_version=CURRENT_PROJECT_FOLDER_STRUCTURE_VERSION,
+        )
 
         return {
             "created": True,
@@ -200,6 +204,7 @@ class ProjectStorageService:
         project_manager_id: int | None = None,
         is_archived: bool = False,
         existing_folder_id: str | None = None,
+        folder_structure_version: int = LEGACY_PROJECT_FOLDER_STRUCTURE_VERSION,
     ) -> dict[str, Any]:
         return self.sync_project_folder_for_site(
             site_id=site_id,
@@ -209,6 +214,7 @@ class ProjectStorageService:
             project_manager_id=project_manager_id,
             is_archived=is_archived,
             existing_folder_id=existing_folder_id,
+            folder_structure_version=folder_structure_version,
         )
 
     def sync_project_folder_for_site(
@@ -221,6 +227,7 @@ class ProjectStorageService:
         project_manager_id: int | None = None,
         is_archived: bool = False,
         existing_folder_id: str | None = None,
+        folder_structure_version: int = LEGACY_PROJECT_FOLDER_STRUCTURE_VERSION,
     ) -> dict[str, Any]:
         if not self.config.ms_graph_enabled or not self.config.ms_graph_create_project_folders_enabled:
             return {"status": PROJECT_FOLDER_STATUS_DISABLED}
@@ -232,6 +239,7 @@ class ProjectStorageService:
                 "error": f"Missing Microsoft Graph configuration: {', '.join(missing)}",
             }
 
+        templates = get_project_folder_templates(folder_structure_version)
         target = project_folder_target(
             site_id=site_id,
             site_number=site_number,
@@ -270,12 +278,13 @@ class ProjectStorageService:
 
             subfolders = []
             top_level_folders: dict[str, dict[str, Any]] = {}
-            for template in PROJECT_FOLDER_TEMPLATE:
+            for template in templates:
                 subfolder_name = _project_subfolder_name(template)
                 created = self._ensure_folder(root_folder_id, subfolder_name)
                 top_level_folders[str(template["folder_key"])] = created
                 subfolders.append(
                     {
+                        "folder_key": template["folder_key"],
                         "sort_order": template["sort_order"],
                         "name": subfolder_name,
                         "id": created.get("id"),
@@ -292,7 +301,9 @@ class ProjectStorageService:
                             site_id,
                             material_order_folder_id,
                         )
-            nested_subfolders = self._ensure_nested_project_folders(top_level_folders)
+            nested_subfolders = self._ensure_nested_project_folders(
+                top_level_folders, folder_structure_version=folder_structure_version
+            )
         except HTTPException as error:
             return {
                 "status": PROJECT_FOLDER_STATUS_ERROR,
@@ -319,6 +330,7 @@ class ProjectStorageService:
         project_folder_item_id: str | None,
         filename: str,
         content: bytes,
+        folder_structure_version: int = LEGACY_PROJECT_FOLDER_STRUCTURE_VERSION,
     ) -> dict[str, Any]:
         """Store the current extra-work PDF at its stable project archive path.
 
@@ -349,6 +361,7 @@ class ProjectStorageService:
         archive_folder = self._ensure_nested_project_folder(
             project_folder_item_id,
             EXTRA_WORK_ARCHIVE_FOLDER_KEY,
+            folder_structure_version=folder_structure_version,
         )
         return self.upload_file_to_folder(
             drive_id=self.config.ms_project_drive_id,
@@ -471,6 +484,54 @@ class ProjectStorageService:
         if not isinstance(parent.get("folder"), dict):
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Ausgewähltes Element ist kein Ordner.")
         return parent_item_id
+
+    def resolve_standard_upload_folder(
+        self,
+        *,
+        drive_id: str | None,
+        root_folder_item_id: str | None,
+        root_folder_key: str,
+        nested_folder_key: str | None,
+        folder_structure_version: int = LEGACY_PROJECT_FOLDER_STRUCTURE_VERSION,
+    ) -> str:
+        """Resolve one template-defined child below an already authorized root."""
+        if not self.config.ms_graph_enabled:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "MS_GRAPH_ENABLED is false.")
+        if not drive_id or not root_folder_item_id:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "SharePoint-Ordner ist noch nicht angebunden.",
+            )
+        if drive_id != self.config.ms_project_drive_id:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "SharePoint-Ordnerzuordnung stimmt nicht mit dem Projektlaufwerk überein.",
+            )
+
+        roots_by_key = {
+            str(item["folder_key"]): item
+            for item in get_project_folder_templates(folder_structure_version)
+        }
+        if root_folder_key not in roots_by_key:
+            raise HTTPException(
+                status.HTTP_500_INTERNAL_SERVER_ERROR,
+                "Unbekannter Standard-Projektordner.",
+            )
+        if nested_folder_key is None:
+            return root_folder_item_id
+
+        nested_by_key = {
+            str(item["folder_key"]): item
+            for item in get_nested_project_folder_templates(folder_structure_version)
+        }
+        template = nested_by_key.get(nested_folder_key)
+        if template is None or template["parent_folder_key"] != root_folder_key:
+            raise HTTPException(
+                status.HTTP_500_INTERNAL_SERVER_ERROR,
+                "Unbekannter untergeordneter Standard-Projektordner.",
+            )
+        folder = self._ensure_folder(root_folder_item_id, str(template["name"]))
+        return _folder_id_or_raise(folder)
 
     def create_subfolder(
         self,
@@ -809,9 +870,11 @@ class ProjectStorageService:
     def _ensure_nested_project_folders(
         self,
         top_level_folders: dict[str, dict[str, Any]],
+        *,
+        folder_structure_version: int = LEGACY_PROJECT_FOLDER_STRUCTURE_VERSION,
     ) -> list[dict[str, Any]]:
         nested_subfolders: list[dict[str, Any]] = []
-        for template in PROJECT_FOLDER_NESTED_TEMPLATE:
+        for template in get_nested_project_folder_templates(folder_structure_version):
             parent_folder_key = str(template["parent_folder_key"])
             parent_folder = top_level_folders.get(parent_folder_key)
             if parent_folder is None:
@@ -838,14 +901,24 @@ class ProjectStorageService:
         self,
         project_folder_item_id: str,
         nested_folder_key: str,
+        *,
+        folder_structure_version: int = LEGACY_PROJECT_FOLDER_STRUCTURE_VERSION,
     ) -> dict[str, Any]:
-        template = PROJECT_FOLDER_NESTED_TEMPLATE_BY_KEY.get(nested_folder_key)
+        nested_by_key = {
+            item["folder_key"]: item
+            for item in get_nested_project_folder_templates(folder_structure_version)
+        }
+        template = nested_by_key.get(nested_folder_key)
         if template is None:
             raise HTTPException(
                 status.HTTP_500_INTERNAL_SERVER_ERROR,
                 f"Unknown nested project folder: {nested_folder_key}",
             )
-        parent_template = PROJECT_FOLDER_TEMPLATE_BY_KEY[str(template["parent_folder_key"])]
+        roots_by_key = {
+            item["folder_key"]: item
+            for item in get_project_folder_templates(folder_structure_version)
+        }
+        parent_template = roots_by_key[str(template["parent_folder_key"])]
         parent_folder = self._ensure_folder(
             project_folder_item_id,
             _project_subfolder_name(parent_template),

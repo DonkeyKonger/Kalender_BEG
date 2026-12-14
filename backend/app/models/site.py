@@ -52,6 +52,14 @@ class Site(TimestampMixin, Base):
     project_folder_name: Mapped[str | None] = mapped_column(String(200))
     project_folder_status: Mapped[str] = mapped_column(String(40), nullable=False, default="not_configured")
     project_folder_error: Mapped[str | None] = mapped_column(Text)
+    # Version 1 is deliberately the ORM/database default for legacy imports and
+    # old rows. Only SiteService.create_site opts newly created projects into v2.
+    project_folder_structure_version: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=1,
+        server_default="1",
+    )
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     closed_by_user_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL")

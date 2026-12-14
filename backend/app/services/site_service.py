@@ -21,6 +21,7 @@ from app.services.geo_service import (
     has_valid_coordinates,
 )
 from app.services.project_folder_service import ProjectFolderService
+from app.services.project_folder_template import CURRENT_PROJECT_FOLDER_STRUCTURE_VERSION
 from app.services.project_storage_service import (
     PROJECT_FOLDER_STATUS_CREATED,
     PROJECT_FOLDER_STATUS_DISABLED,
@@ -168,7 +169,10 @@ class SiteService:
         self._apply_customer_reference(values)
         self._ensure_site_number_available(values.get("site_number"))
         apply_selected_geocode(values)
-        site = Site(**values)
+        site = Site(
+            **values,
+            project_folder_structure_version=CURRENT_PROJECT_FOLDER_STRUCTURE_VERSION,
+        )
         self._apply_status_metadata(site, site.status, user_id)
         self.sites.add(site)
         self.db.flush()
@@ -355,6 +359,7 @@ class SiteService:
             project_manager_id=site.project_manager_person_id,
             is_archived=site.status in CLOSED_STATUSES,
             existing_folder_id=site.project_folder_id,
+            folder_structure_version=site.project_folder_structure_version,
         )
         self._apply_project_folder_result(site, result)
         return result
@@ -486,6 +491,9 @@ def site_snapshot(site: Site) -> dict:
         "project_folder_name": getattr(site, "project_folder_name", None),
         "project_folder_status": getattr(site, "project_folder_status", "not_configured"),
         "project_folder_error": getattr(site, "project_folder_error", None),
+        "project_folder_structure_version": getattr(
+            site, "project_folder_structure_version", 1
+        ),
         "closed_at": site.closed_at.isoformat() if site.closed_at else None,
         "closed_by_user_id": site.closed_by_user_id,
     }

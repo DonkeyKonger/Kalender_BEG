@@ -80,6 +80,7 @@ class ExtraWorkArchiveService:
             project_folder_item_id=project_folder_id,
             filename=filename,
             content=content,
+            folder_structure_version=ticket.site.project_folder_structure_version,
         )
         invalidate_site_counts(self.db, site_id)
         self.db.commit()

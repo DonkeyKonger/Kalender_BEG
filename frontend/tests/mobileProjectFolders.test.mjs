@@ -9,6 +9,7 @@ const hookSource=await readFile(new URL('../src/pages/useProjectFolderFileCounts
 const hook=hookSource.slice(hookSource.indexOf('export function')).replace('export function','function');
 const panel=source.slice(source.indexOf('function MobileProjectFoldersPanel('),source.indexOf('function MobileDocumentPreview('));
 const header=source.slice(source.indexOf('function MobileProjectFoldersHeader('),source.indexOf('function MobileExtraWorkTab('));
+const openFolderHandler=source.slice(source.indexOf('  async function handleOpenFolderItem('),source.indexOf('  async function handleOpenDocument('));
 const compiled=await build({stdin:{contents:`import React from 'react';import {renderToStaticMarkup} from 'react-dom/server';
   import {ArrowLeft,FolderOpen,ChevronRight} from 'lucide-react';
   export function tree(folders,counts){
@@ -37,8 +38,64 @@ const compiled=await build({stdin:{contents:`import React from 'react';import {r
 `,resolveDir:fileURLToPath(new URL('..',import.meta.url)),loader:'tsx'},bundle:true,write:false,format:'cjs',platform:'node',packages:'external',jsx:'automatic'});
 const module={exports:{}};
 new Function('require','module','exports',compiled.outputFiles[0].text)(createRequire(import.meta.url),module,module.exports);
+const navigationCompiled=await build({stdin:{contents:`
+  export function navigationHarness(folderKey,load) {
+    const state={calls:[],stack:[],errors:[],openErrors:[],loading:[],previewClears:0};
+    const selectedFolder={folder_key:folderKey};
+    const assignment={site:{id:42}};
+    const api={projectFolderItemChildren:(...args)=>{state.calls.push(args);return load(...args);}};
+    const setFolderNavigationError=value=>state.errors.push(value);
+    const setOpenError=value=>state.openErrors.push(value);
+    const clearDocumentPreview=()=>{state.previewClears++;};
+    const setIsLoadingNestedFolder=value=>state.loading.push(value);
+    const setFolderStack=update=>{state.stack=typeof update==='function'?update(state.stack):update;};
+    const readApiError=(_error,fallback)=>fallback;
+    ${openFolderHandler}
+    return {state,open:handleOpenFolderItem};
+  }
+`,loader:'tsx'},bundle:true,write:false,format:'cjs',platform:'node'});
+const navigationModule={exports:{}};
+new Function('module','exports',navigationCompiled.outputFiles[0].text)(navigationModule,navigationModule.exports);
 const folders=[{id:1,folder_key:'a',sort_order:5,name:'Terminplan'},{id:2,folder_key:'b',sort_order:8,name:'Aufmaß'}];
 const collect=node=>!node||typeof node!=='object'?[]:Array.isArray(node)?node.flatMap(collect):[node,...collect(node.props?.children)];
+const v2Folders = [
+  {id:1,folder_key:'angebote',sort_order:1,name:'Angebote'},
+  {id:2,folder_key:'auftraege',sort_order:2,name:'Aufträge'},
+  {id:3,folder_key:'leistungsverzeichnis',sort_order:3,name:'Leistungsverzeichnis'},
+  {id:4,folder_key:'terminplan',sort_order:4,name:'Terminplan'},
+  {id:5,folder_key:'rechnungen',sort_order:5,name:'Rechnungen'},
+  {id:6,folder_key:'aufmass',sort_order:6,name:'Aufmaß'},
+  {id:7,folder_key:'dokumentation',sort_order:7,name:'Dokumentation'},
+  {id:8,folder_key:'zeichnungen',sort_order:8,name:'Zeichnungen'},
+  {id:9,folder_key:'lieferantenbestellungen',sort_order:9,name:'Lieferantenbestellungen'},
+  {id:10,folder_key:'fremdangebote',sort_order:10,name:'Fremdangebote'},
+  {id:11,folder_key:'lagerbestellungen',sort_order:11,name:'Lagerbestellungen'},
+  {id:12,folder_key:'fotos',sort_order:12,name:'Fotos'},
+  {id:13,folder_key:'mails',sort_order:13,name:'Mails'},
+];
+
+test('mobile preserves all version-2 roots in the API order',()=>{
+  const cards=collect(module.exports.tree(v2Folders,{}).node).filter(node=>node.props?.className==='mobile-folder-card');
+  assert.deepEqual(cards.map(card=>collect(card).find(node=>node.type==='strong')?.props.children),v2Folders.map(folder=>folder.name));
+  assert.deepEqual(cards.map(card=>collect(card).find(node=>node.props?.className==='mobile-folder-number')?.props.children.join('')),v2Folders.map(folder=>`${folder.sort_order}.`));
+});
+
+test('mobile opens every version-2 standard child through its owning root',async()=>{
+  const children=[
+    ['angebote','nachtragsangebote','1. Nachtragsangebote'],
+    ['aufmass','zusatzauftraege','1. Zusatzaufträge'],
+    ['aufmass','kilopositionen','2. Kilopositionen'],
+    ['aufmass','lieferscheine','3. Lieferscheine'],
+    ['dokumentation','zeitenlisten','1. Zeitenlisten'],
+  ];
+  for(const [folderKey,itemId,name] of children){
+    const h=navigationModule.exports.navigationHarness(folderKey,async()=>({items:[]}));
+    await h.open({id:itemId,name,is_folder:true});
+    assert.deepEqual(h.state.calls,[[42,folderKey,itemId]]);
+    assert.deepEqual(h.state.stack.map(level=>[level.itemId,level.name]),[[itemId,name]]);
+    assert.deepEqual(h.state.loading,[true,false]);
+  }
+});
 
 test('folder design uses the site-name back link and compact rows with exact file counts',()=>{
   const html=module.exports.render(folders,{a:0,b:123});

@@ -97,6 +97,7 @@ from app.services.photo_filename import (
     user_photo_name,
 )
 from app.services.project_folder_service import ProjectFolderService, role_can_access_project_folder
+from app.services.project_folder_template import CURRENT_PROJECT_FOLDER_STRUCTURE_VERSION
 from app.services.project_photo_pdf_service import ProjectPhotoPdfService
 from app.services.project_manager_service import ProjectManagerService
 from app.services.project_storage_service import ProjectStorageService
@@ -131,6 +132,7 @@ SAFE_INLINE_CONTENT_TYPES = {
     "text/plain",
 }
 TIMESHEET_DOCUMENTATION_FOLDER_KEY = "dokumentation"
+TIMESHEET_NESTED_FOLDER_KEY = "zeitenlisten"
 
 
 @router.get("", response_model=list[SiteRead])
@@ -1534,9 +1536,22 @@ def store_timesheet_pdf_in_project_files(
             TIMESHEET_DOCUMENTATION_FOLDER_KEY,
             current_user,
         )
-        uploaded = ProjectStorageService().upload_file_to_folder_without_overwrite(
+        storage = ProjectStorageService()
+        folder_structure_version = getattr(
+            getattr(folder, "site", None), "project_folder_structure_version", 1
+        )
+        target_folder_id = folder.external_item_id
+        if folder_structure_version == CURRENT_PROJECT_FOLDER_STRUCTURE_VERSION:
+            target_folder_id = storage.resolve_standard_upload_folder(
+                drive_id=folder.external_drive_id,
+                root_folder_item_id=folder.external_item_id,
+                root_folder_key=TIMESHEET_DOCUMENTATION_FOLDER_KEY,
+                nested_folder_key=TIMESHEET_NESTED_FOLDER_KEY,
+                folder_structure_version=folder_structure_version,
+            )
+        uploaded = storage.upload_file_to_folder_without_overwrite(
             drive_id=folder.external_drive_id,
-            folder_item_id=folder.external_item_id,
+            folder_item_id=target_folder_id,
             filename=file_name,
             content=pdf_content,
             content_type=content_type or "application/pdf",

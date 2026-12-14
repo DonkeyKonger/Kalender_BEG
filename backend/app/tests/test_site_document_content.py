@@ -59,8 +59,17 @@ def _install_document_content_fakes(monkeypatch, download):
     return calls
 
 
-def test_timesheet_pdf_copy_is_stored_in_documentation_folder(monkeypatch):
-    calls = {"folder": [], "upload": []}
+@pytest.mark.parametrize(
+    ("folder_structure_version", "nested_folder_key", "target_folder_id"),
+    [(1, None, "documentation-folder-1"), (2, "zeitenlisten", "timesheet-folder-1")],
+)
+def test_timesheet_pdf_copy_uses_versioned_documentation_folder(
+    monkeypatch,
+    folder_structure_version,
+    nested_folder_key,
+    target_folder_id,
+):
+    calls = {"folder": [], "resolve": [], "upload": []}
 
     class FakeProjectFolderService:
         def __init__(self, db):
@@ -71,9 +80,16 @@ def test_timesheet_pdf_copy_is_stored_in_documentation_folder(monkeypatch):
             return SimpleNamespace(
                 external_drive_id="drive-1",
                 external_item_id="documentation-folder-1",
+                site=SimpleNamespace(
+                    project_folder_structure_version=folder_structure_version
+                ),
             )
 
     class FakeProjectStorageService:
+        def resolve_standard_upload_folder(self, **kwargs):
+            calls["resolve"].append(kwargs)
+            return target_folder_id
+
         def upload_file_to_folder_without_overwrite(
             self,
             *,
@@ -104,10 +120,23 @@ def test_timesheet_pdf_copy_is_stored_in_documentation_folder(monkeypatch):
         "timesheet_document_error": None,
     }
     assert calls["folder"] == [(7, "dokumentation", UserRole.PROJECT_MANAGER)]
+    assert calls["resolve"] == (
+        []
+        if folder_structure_version == 1
+        else [
+            {
+                "drive_id": "drive-1",
+                "root_folder_item_id": "documentation-folder-1",
+                "root_folder_key": "dokumentation",
+                "nested_folder_key": nested_folder_key,
+                "folder_structure_version": folder_structure_version,
+            }
+        ]
+    )
     assert calls["upload"] == [
         (
             "drive-1",
-            "documentation-folder-1",
+            target_folder_id,
             "Zeitenliste 8007.pdf",
             b"pdf-bytes",
             "application/pdf",
@@ -127,6 +156,9 @@ def test_timesheet_pdf_copy_returns_failed_status_for_storage_errors(monkeypatch
             )
 
     class FakeProjectStorageService:
+        def resolve_standard_upload_folder(self, **_kwargs):
+            return "documentation-folder-1"
+
         def upload_file_to_folder_without_overwrite(self, **_kwargs):
             raise HTTPException(400, "SharePoint-Ordner ist noch nicht angebunden.")
 

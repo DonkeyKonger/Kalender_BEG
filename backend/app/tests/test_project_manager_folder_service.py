@@ -209,13 +209,15 @@ def test_create_site_with_legacy_manager_folders_and_retry_keeps_one_project(env
     ), user_id=None)
 
     assert site.project_folder_status == "created"
+    assert site.project_folder_structure_version == 2
     folder_id = site.project_folder_id
     assert graph.items[folder_id]["parentReference"]["id"] == "current"
     assert len(db.scalars(select(ProjectFolder).where(
         ProjectFolder.site_id == site.id, ProjectFolder.external_item_id.is_not(None),
-    )).all()) == 15
+    )).all()) == 13
     post_count = len(graph.posts)
     service.update_site(site.id, SiteUpdate(name="Neubau"), user_id=None)
+    assert site.project_folder_structure_version == 2
     assert site.project_folder_id == folder_id
     assert len(graph.posts) == post_count
     assert graph.items["old-site"]["parentReference"]["id"] == "old"

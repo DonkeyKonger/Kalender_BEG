@@ -115,8 +115,18 @@ MS_GRAPH_BASE_URL=https://graph.microsoft.com/v1.0
 Admin-Test-Endpunkte:
 
 - `GET /api/admin/integrations/microsoft-graph/test` prueft Token, Drive und Root-Ordner.
-- `POST /api/admin/integrations/microsoft-graph/create-test-project-folder` erstellt nur bei `MS_GRAPH_ENABLED=true` und `MS_GRAPH_CREATE_TEST_FOLDERS_ENABLED=true` einen Testordner mit 15 Unterordnern.
+- `POST /api/admin/integrations/microsoft-graph/create-test-project-folder` erstellt nur bei `MS_GRAPH_ENABLED=true` und `MS_GRAPH_CREATE_TEST_FOLDERS_ENABLED=true` einen Testordner mit der aktuellen Struktur (13 Hauptordner und fünf Unterordner).
 - Produktive Projektordner fuer neue Baustellen werden nur bei `MS_GRAPH_ENABLED=true` und `MS_GRAPH_CREATE_PROJECT_FOLDERS_ENABLED=true` erstellt. Bestehende Baustellen werden nicht automatisch nachgeruestet.
+
+Die Ordnerstruktur ist pro Baustelle durch `project_folder_structure_version` festgelegt. Bestehende und direkt importierte Baustellen behalten Version 1 mit 15 Hauptordnern. Nur neu über `SiteService.create_site` angelegte Baustellen erhalten Version 2; ein späterer Sync, eine Umbenennung oder Archivierung ändert die Version nicht.
+
+Version 2 verwendet diese Hauptordner: Angebote, Aufträge, Leistungsverzeichnis, Terminplan, Rechnungen, Aufmaß, Dokumentation, Zeichnungen, Lieferantenbestellungen, Fremdangebote, Lagerbestellungen, Fotos und Mails. Die Unterordner sind:
+
+- Angebote: `1. Nachtragsangebote`
+- Aufmaß: `1. Zusatzaufträge`, `2. Kilopositionen`, `3. Lieferscheine` (gleichrangig)
+- Dokumentation: `1. Zeitenlisten`
+
+Abgeschlossene Zusatzaufträge und importierte Zeitenlisten werden bei Version 2 in die entsprechenden Unterordner abgelegt. Version 1 behält die bisherigen Ablagepfade. Die Standardfreigaben für Monteure bleiben Terminplan, Aufmaß, Dokumentation, Zeichnungen und Fotos; individuelle Freigaben bleiben erhalten.
 
 Lokale Pruefung:
 

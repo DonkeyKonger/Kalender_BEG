@@ -312,21 +312,19 @@ def test_create_test_project_folder_creates_root_standard_and_extra_work_subfold
 
     assert result["created"] is True
     assert result["root_folder"]["name"].startswith("_TEST_Kalender_Graph_Integration_")
-    assert len(result["subfolders"]) == 15
+    assert len(result["subfolders"]) == 13
     assert result["subfolders"][0]["name"] == "01_Angebote"
-    assert result["subfolders"][-1]["name"] == "15_Mails"
-    assert result["nested_subfolders"] == [
-        {
-            "folder_key": "zusatzauftraege",
-            "parent_folder_key": "aufmass",
-            "name": "8.1 Zusatzaufträge",
-            "id": "folder-17",
-            "web_url": "https://example.invalid/folder-17",
-        }
+    assert result["subfolders"][-1]["name"] == "13_Mails"
+    assert [item["name"] for item in result["nested_subfolders"]] == [
+        "1. Nachtragsangebote", "1. Zusatzaufträge", "2. Kilopositionen",
+        "3. Lieferscheine", "1. Zeitenlisten",
     ]
-    assert graph.posts[-1][0] == "/drives/drive-1/items/folder-9/children"
-    assert graph.posts[-1][1]["name"] == "8.1 Zusatzaufträge"
-    assert len(graph.posts) == 17
+    roots = {item["folder_key"]: item for item in result["subfolders"]}
+    for item, (path, payload) in zip(result["nested_subfolders"], graph.posts[-5:]):
+        parent_id = roots[item["parent_folder_key"]]["id"]
+        assert path == f"/drives/drive-1/items/{parent_id}/children"
+        assert payload["name"] == item["name"]
+    assert len(graph.posts) == 19
     assert "super-secret-value" not in str(result)
 
 
@@ -425,6 +423,44 @@ def test_create_project_folder_for_site_creates_sanitized_root_and_subfolders():
     assert "super-secret-value" not in str(result)
 
 
+def test_new_project_structure_creates_ordered_roots_and_children_in_correct_parents():
+    graph = FakeGraphClient()
+    result = ProjectStorageService(
+        config=enabled_config(ms_graph_create_project_folders_enabled=True),
+        graph_client=graph,
+    ).create_project_folder_for_site(
+        site_id=42, site_number="8007", site_name="Neues Projekt",
+        project_manager_name="Projektleitung", folder_structure_version=2,
+    )
+
+    assert result["status"] == "created"
+    assert [item["name"] for item in result["subfolders"]] == [
+        "01_Angebote", "02_Aufträge", "03_Leistungsverzeichnis", "04_Terminplan",
+        "05_Rechnungen", "06_Aufmaß", "07_Dokumentation", "08_Zeichnungen",
+        "09_Lieferantenbestellungen", "10_Fremdangebote", "11_Lagerbestellungen",
+        "12_Fotos", "13_Mails",
+    ]
+    assert [
+        (item["parent_folder_key"], item["folder_key"], item["name"])
+        for item in result["nested_subfolders"]
+    ] == [
+        ("angebote", "nachtragsangebote", "1. Nachtragsangebote"),
+        ("aufmass", "zusatzauftraege", "1. Zusatzaufträge"),
+        ("aufmass", "kilopositionen", "2. Kilopositionen"),
+        ("aufmass", "lieferscheine", "3. Lieferscheine"),
+        ("dokumentation", "zeitenlisten", "1. Zeitenlisten"),
+    ]
+    roots = {item["folder_key"]: item for item in result["subfolders"]}
+    for item, (path, payload) in zip(result["nested_subfolders"], graph.posts[-5:]):
+        parent_id = roots[item["parent_folder_key"]]["id"]
+        assert path == f"/drives/drive-1/items/{parent_id}/children"
+        assert payload["name"] == item["name"]
+    material_folder_id = roots["lagerbestellungen"]["id"]
+    assert graph.puts[0][0].startswith(f"/drives/drive-1/items/{material_folder_id}:/")
+    assert graph.deletes == []
+    assert graph.patches == []
+
+
 def test_create_project_folder_for_site_keeps_existing_material_order_template():
     class ExistingMaterialTemplateGraphClient(FakeGraphClient):
         def get(self, path):
@@ -510,7 +546,13 @@ def test_create_project_folder_for_site_logs_material_template_upload_failure(ca
     assert "Material order template upload failed for site 42" in caplog.text
 
 
-def test_extra_work_archive_folder_is_created_on_demand_and_upload_is_idempotent():
+@pytest.mark.parametrize(
+    ("version", "root_name", "child_name"),
+    [(1, "08_Aufmass", "8.1 Zusatzaufträge"), (2, "06_Aufmaß", "1. Zusatzaufträge")],
+)
+def test_extra_work_archive_folder_is_created_on_demand_and_upload_is_idempotent(
+    version, root_name, child_name,
+):
     class PersistentFolderGraphClient(FakeGraphClient):
         def __init__(self):
             super().__init__()
@@ -540,17 +582,19 @@ def test_extra_work_archive_folder_is_created_on_demand_and_upload_is_idempotent
         project_folder_item_id="existing-project-root",
         filename="9999.Z03_260804_Testbaustelle.pdf",
         content=b"first-current-pdf",
+        folder_structure_version=version,
     )
     second = service.upload_extra_work_archive_pdf(
         project_folder_item_id="existing-project-root",
         filename="9999.Z03_260804_Testbaustelle.pdf",
         content=b"corrected-current-pdf",
+        folder_structure_version=version,
     )
 
     assert first["id"] == second["id"] == "uploaded-1"
     assert [payload["name"] for _, payload in graph.posts] == [
-        "08_Aufmass",
-        "8.1 Zusatzaufträge",
+        root_name,
+        child_name,
     ]
     assert len(graph.puts) == 2
     upload_paths = [path for path, _, _ in graph.puts]
@@ -652,6 +696,56 @@ def test_list_folder_children_returns_safe_document_items():
     assert result[1]["is_folder"] is True
     assert result[1]["file_extension"] is None
     assert "super-secret-value" not in str(result)
+
+
+def test_standard_upload_folder_keeps_legacy_root_and_creates_v2_nested_child():
+    graph = FakeGraphClient()
+    service = ProjectStorageService(config=enabled_config(), graph_client=graph)
+
+    legacy = service.resolve_standard_upload_folder(
+        drive_id="drive-1",
+        root_folder_item_id="documentation-root",
+        root_folder_key="dokumentation",
+        nested_folder_key=None,
+        folder_structure_version=1,
+    )
+    current = service.resolve_standard_upload_folder(
+        drive_id="drive-1",
+        root_folder_item_id="documentation-root",
+        root_folder_key="dokumentation",
+        nested_folder_key="zeitenlisten",
+        folder_structure_version=2,
+    )
+
+    assert legacy == "documentation-root"
+    assert current == "folder-1"
+    assert graph.posts == [
+        (
+            "/drives/drive-1/items/documentation-root/children",
+            {
+                "name": "1. Zeitenlisten",
+                "folder": {},
+                "@microsoft.graph.conflictBehavior": "fail",
+            },
+        )
+    ]
+
+
+def test_standard_upload_folder_rejects_mismatched_drive_without_graph_write():
+    graph = FakeGraphClient()
+    service = ProjectStorageService(config=enabled_config(), graph_client=graph)
+
+    with pytest.raises(HTTPException) as error:
+        service.resolve_standard_upload_folder(
+            drive_id="foreign-drive",
+            root_folder_item_id="documentation-root",
+            root_folder_key="dokumentation",
+            nested_folder_key="zeitenlisten",
+            folder_structure_version=2,
+        )
+
+    assert error.value.status_code == 409
+    assert graph.posts == []
 
 
 def test_list_folder_item_children_verifies_subfolder_inside_root():

@@ -27,6 +27,35 @@ export const render=(counts,props)=>renderToStaticMarkup(tree(counts,props));
 const module = {exports:{}};
 new Function('require','module','exports',compiled.outputFiles[0].text)(createRequire(import.meta.url),module,module.exports);
 const collect = node => !node || typeof node !== 'object' ? [] : Array.isArray(node) ? node.flatMap(collect) : [node,...collect(node.props?.children)];
+const v2Folders = [
+  {id:1,folder_key:'angebote',sort_order:1,name:'Angebote',visible_for_monteurs:false},
+  {id:2,folder_key:'auftraege',sort_order:2,name:'Aufträge',visible_for_monteurs:false},
+  {id:3,folder_key:'leistungsverzeichnis',sort_order:3,name:'Leistungsverzeichnis',visible_for_monteurs:false},
+  {id:4,folder_key:'terminplan',sort_order:4,name:'Terminplan',visible_for_monteurs:true},
+  {id:5,folder_key:'rechnungen',sort_order:5,name:'Rechnungen',visible_for_monteurs:false},
+  {id:6,folder_key:'aufmass',sort_order:6,name:'Aufmaß',visible_for_monteurs:true},
+  {id:7,folder_key:'dokumentation',sort_order:7,name:'Dokumentation',visible_for_monteurs:true},
+  {id:8,folder_key:'zeichnungen',sort_order:8,name:'Zeichnungen',visible_for_monteurs:true},
+  {id:9,folder_key:'lieferantenbestellungen',sort_order:9,name:'Lieferantenbestellungen',visible_for_monteurs:false},
+  {id:10,folder_key:'fremdangebote',sort_order:10,name:'Fremdangebote',visible_for_monteurs:false},
+  {id:11,folder_key:'lagerbestellungen',sort_order:11,name:'Lagerbestellungen',visible_for_monteurs:false},
+  {id:12,folder_key:'fotos',sort_order:12,name:'Fotos',visible_for_monteurs:true},
+  {id:13,folder_key:'mails',sort_order:13,name:'Mails',visible_for_monteurs:false},
+];
+
+function folderButtonLabel(button) {
+  return collect(button).find(node => node.type === 'strong')?.props.children;
+}
+
+test('desktop preserves the version-2 API root order and server-provided monteur hints', () => {
+  const buttons = collect(module.exports.tree({}, {folders:v2Folders})).filter(node => node.type === 'button');
+  assert.deepEqual(buttons.map(folderButtonLabel), v2Folders.map(folder => folder.name));
+  assert.deepEqual(buttons.map(button => button.props.children[0].props.children.join('')), v2Folders.map(folder => `${folder.sort_order}.`));
+  assert.deepEqual(
+    buttons.filter(button => button.props.className.includes('is-monteur-visible')).map(folderButtonLabel),
+    ['Terminplan', 'Aufmaß', 'Dokumentation', 'Zeichnungen', 'Fotos'],
+  );
+});
 
 test('desktop folders show exact positive counts with accessible labels, including large totals', () => {
   const html = module.exports.render({a:1,b:12345});

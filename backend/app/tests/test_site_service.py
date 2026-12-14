@@ -48,6 +48,7 @@ class FakeProjectStorage:
         project_manager_id=None,
         is_archived=False,
         existing_folder_id=None,
+        folder_structure_version=1,
     ):
         self.calls.append(
             {
@@ -58,6 +59,7 @@ class FakeProjectStorage:
                 "project_manager_id": project_manager_id,
                 "is_archived": is_archived,
                 "existing_folder_id": existing_folder_id,
+                "folder_structure_version": folder_structure_version,
             }
         )
         index = min(len(self.calls) - 1, len(self.results) - 1)
@@ -303,6 +305,7 @@ def test_create_site_stores_created_project_folder_metadata():
             "project_manager_id": project_manager.id,
             "is_archived": False,
             "existing_folder_id": None,
+            "folder_structure_version": 2,
         }
     ]
     assert site.project_folder_status == "created"
@@ -310,7 +313,11 @@ def test_create_site_stores_created_project_folder_metadata():
     assert site.project_folder_name == "8007_Testbaustelle"
     assert site.project_folder_web_url == "https://example.invalid/folder-1"
     stored_folders = db.scalars(select(ProjectFolder).where(ProjectFolder.site_id == site.id)).all()
-    assert len(stored_folders) == 15
+    assert site.project_folder_structure_version == 2
+    assert len(stored_folders) == 13
+    assert {folder.folder_key for folder in stored_folders}.isdisjoint(
+        {"nachtragsangebote", "schriftverkehr"}
+    )
     angebote = next(folder for folder in stored_folders if folder.sort_order == 1)
     assert angebote.external_provider == "sharepoint"
     assert angebote.external_drive_id == "drive-1"
@@ -341,6 +348,7 @@ def test_create_site_keeps_site_when_project_folder_creation_fails():
 
     assert site.id is not None
     assert site.project_folder_status == "error"
+    assert site.project_folder_structure_version == 2
     assert site.project_folder_name == "8007_Testbaustelle"
     assert site.project_folder_error == "Microsoft Graph folder creation failed with status 403."
     assert db.get(type(site), site.id) is not None
@@ -377,6 +385,7 @@ def test_create_site_accepts_missing_customer_and_address():
     assert site.project_manager_person_id == project_manager.id
     assert site.status == SiteStatus.PAUSED
     assert site.color == "#D97706"
+    assert site.project_folder_structure_version == 2
 
 
 def test_create_site_rejects_duplicate_site_number_with_clear_message():
@@ -483,6 +492,7 @@ def test_archive_site_syncs_existing_project_folder_into_archive():
             "project_manager_id": project_manager.id,
             "is_archived": True,
             "existing_folder_id": "folder-1",
+            "folder_structure_version": 1,
         }
     ]
 
@@ -518,6 +528,7 @@ def test_project_manager_change_syncs_project_folder_to_new_manager():
             "project_manager_id": new_manager.id,
             "is_archived": False,
             "existing_folder_id": "folder-1",
+            "folder_structure_version": 1,
         }
     ]
 

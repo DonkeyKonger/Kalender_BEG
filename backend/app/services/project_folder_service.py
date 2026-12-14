@@ -10,8 +10,8 @@ from app.models.project_folder import ProjectFolder, ProjectFolderDocumentCaptio
 from app.models.site import Site
 from app.models.user import User
 from app.services.project_folder_template import (
-    PROJECT_FOLDER_TEMPLATE,
     PROJECT_FOLDER_TEMPLATE_BY_KEY,
+    get_project_folder_templates,
 )
 
 FULL_ACCESS_ROLES = {UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.OFFICE}
@@ -22,17 +22,18 @@ class ProjectFolderService:
         self.db = db
 
     def create_default_project_folders_for_site(self, site_id: int) -> list[ProjectFolder]:
-        self._ensure_site_exists(site_id)
+        site = self._ensure_site_exists(site_id)
+        templates = get_project_folder_templates(site.project_folder_structure_version)
         existing = self.db.scalars(
             select(ProjectFolder).where(ProjectFolder.site_id == site_id)
         ).all()
         existing_by_key = {folder.folder_key: folder for folder in existing}
-        for template in PROJECT_FOLDER_TEMPLATE:
+        for template in templates:
             folder = existing_by_key.get(template["folder_key"])
             if folder is not None and folder.name != template["name"]:
                 folder.name = template["name"]
         created = []
-        for template in PROJECT_FOLDER_TEMPLATE:
+        for template in templates:
             if template["folder_key"] in existing_by_key:
                 continue
             folder = ProjectFolder(
@@ -56,12 +57,15 @@ class ProjectFolderService:
         drive_id: str | None,
     ) -> None:
         folders = self.create_default_project_folders_for_site(site_id)
+        folders_by_key = {folder.folder_key: folder for folder in folders}
         folders_by_sort_order = {folder.sort_order: folder for folder in folders}
         for subfolder in subfolders:
+            folder_key = subfolder.get("folder_key")
+            has_folder_key = isinstance(folder_key, str)
+            folder = folders_by_key.get(folder_key) if has_folder_key else None
             sort_order = subfolder.get("sort_order")
-            if not isinstance(sort_order, int):
-                continue
-            folder = folders_by_sort_order.get(sort_order)
+            if not has_folder_key and isinstance(sort_order, int):
+                folder = folders_by_sort_order.get(sort_order)
             if folder is None:
                 continue
             folder.external_provider = "sharepoint"
@@ -193,9 +197,11 @@ class ProjectFolderService:
         self.db.commit()
         return caption
 
-    def _ensure_site_exists(self, site_id: int) -> None:
-        if self.db.get(Site, site_id) is None:
+    def _ensure_site_exists(self, site_id: int) -> Site:
+        site = self.db.get(Site, site_id)
+        if site is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Baustelle nicht gefunden.")
+        return site
 
 
 def user_can_access_project_folder(user: User, project_folder: ProjectFolder) -> bool:
