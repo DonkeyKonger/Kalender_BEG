@@ -705,10 +705,102 @@ button:disabled {
 
   .mobile-appshell-actions .icon-button {
     flex: 0 0 auto;
-    min-height: 34px;
+    min-height: 44px;
     border-radius: 8px;
     padding: 8px 10px;
     font-size: 0.82rem;
+  }
+
+  .mobile-appshell-actions:has(.mobile-navigation-trigger) {
+    padding-left: max(10px, env(safe-area-inset-left, 0px));
+    padding-right: max(10px, env(safe-area-inset-right, 0px));
+  }
+
+  .mobile-appshell-actions .mobile-navigation-trigger {
+    min-width: 44px;
+    background: #143c6d;
+  }
+
+  html:has(.mobile-navigation[open]) {
+    overflow: hidden;
+  }
+
+  .mobile-navigation {
+    width: min(320px, 100% - 44px);
+    max-width: none;
+    height: 100vh;
+    height: 100dvh;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: #0d2038;
+    color: #fff;
+    font-family: "BEG Inter", Inter, sans-serif;
+  }
+
+  .mobile-navigation::backdrop {
+    background: rgb(13 32 56 / 48%);
+  }
+
+  .mobile-navigation-panel {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    padding:
+      max(10px, env(safe-area-inset-top, 0px))
+      10px
+      max(10px, env(safe-area-inset-bottom, 0px))
+      max(10px, env(safe-area-inset-left, 0px));
+  }
+
+  .mobile-navigation .sidebar-brand-header {
+    padding-bottom: 10px;
+    border-bottom: 1px solid rgb(220 232 247 / 20%);
+  }
+
+  .mobile-navigation button {
+    display: grid;
+    place-items: center;
+    flex: 0 0 44px;
+    height: 44px;
+    border: 0;
+    border-radius: 8px;
+    background: rgb(255 255 255 / 8%);
+    color: inherit;
+  }
+
+  .mobile-navigation .nav-list {
+    flex-direction: column;
+    min-height: 0;
+    gap: 4px;
+    margin-top: 10px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .mobile-navigation .nav-list a {
+    min-height: 48px;
+    gap: 12px;
+    border-left: 3px solid transparent;
+  }
+
+  .mobile-navigation .nav-list a.active {
+    border-left-color: #75a5e0;
+  }
+
+  .mobile-navigation :focus-visible {
+    outline: 2px solid #75a5e0;
+    outline-offset: -2px;
+  }
+
+  .mobile-navigation .nav-notification-badge {
+    position: static;
+    order: 1;
+    margin-left: auto;
+    min-width: 20px;
+    height: 20px;
+    font-size: 0.75rem;
   }
 
   .content-area {
@@ -731,6 +823,16 @@ button:disabled {
   .app-shell.is-mobile-workspace .content-area {
     overflow: visible;
     padding-bottom: 0;
+  }
+}
+
+@media (max-width: 359px) {
+  .mobile-navigation-trigger span {
+    display: none;
+  }
+
+  .mobile-navigation .brand-name {
+    font-size: 0.9rem;
   }
 }
 
