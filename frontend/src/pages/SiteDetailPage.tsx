@@ -3186,7 +3186,7 @@ function ProjectFolderDocumentBrowser({
                 <tr key={item.id || item.name}
                   {...(item.is_folder ? documentDrag.targetProps({ folderKey: folder.folder_key, parentId: item.id }) : documentDrag.sourceProps(item, currentLocation))}
                   className={`project-document-row${item.is_folder ? " is-folder" : ""}${item.is_folder && documentDrag.isHighlighted({ folderKey: folder.folder_key, parentId: item.id }) ? " is-move-target" : ""}`}
-                  onDoubleClick={item.is_folder ? (event) => {
+                  onClick={item.is_folder ? (event) => {
                     if (event.target instanceof Element && event.target.closest("button, a, input")) return;
                     void handleOpenFolder(item);
                   } : undefined}>

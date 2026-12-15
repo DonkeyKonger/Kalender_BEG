@@ -17,15 +17,18 @@ function harness(load, folderKey = "dokumentation") {
     setFolderNavigationError: (value) => state.errors.push(value),
     setFolderNavigationLoading: (value) => state.loading.push(value),
     setFolderStack: (update) => { state.stack = update(state.stack); },
-    resetFileDropState() {}, setQuery() {}, readApiError: (_error, fallback) => fallback,
+    setKiloPositionMessage() {}, resetFileDropState() {}, setQuery() {}, readApiError: (_error, fallback) => fallback,
   };
   return { state, dependencies, open: new Function(...Object.keys(dependencies), `${compiled}; return handleOpenFolder;`)(...Object.values(dependencies)) };
 }
 
-test("double-click applies only to folder rows and ignores existing action buttons", () => {
-  assert.match(source, /onDoubleClick=\{item.is_folder \? \(event\) =>/);
-  assert.match(source, /event.target.closest\("button, a, input"\)/);
-  assert.match(source, /onClick=\{\(\) => void handleOpenFolder\(item\)\}/);
+test("one click opens a folder row and leaves action buttons to their own handlers", () => {
+  const start = source.indexOf("className={`project-document-row");
+  const row = source.slice(start, source.indexOf("</tr>", start));
+  assert.match(row, /onClick=\{item\.is_folder \? \(event\) =>/);
+  assert.doesNotMatch(row, /onDoubleClick/);
+  assert.match(row, /event\.target\.closest\("button, a, input"\)/);
+  assert.match(row, /onClick=\{\(\) => void handleOpenFolder\(item\)\}/);
 });
 
 test("rapid folder opens issue one request and append exactly one level; files do nothing", async () => {
@@ -41,6 +44,7 @@ test("rapid folder opens issue one request and append exactly one level; files d
   await first;
   assert.equal(h.state.stack.length, 1);
   assert.equal(h.state.stack[0].itemId, "child");
+  assert.deepEqual(h.state.errors, [null]);
   assert.deepEqual(h.state.loading, [true, false]);
 });
 
