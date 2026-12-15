@@ -299,8 +299,9 @@ def test_pdf_is_one_merged_matrix_and_every_page_lists_sources():
         assert filename == "8007.18G_260918_Testbaustelle.pdf"
         pages = PdfReader(BytesIO(content)).pages
         assert len(pages) == 3  # ONE matrix plus two signature continuation pages.
-        for page in pages:
+        for index, page in enumerate(pages):
             text = page.extract_text()
+            assert text.count("Gesamtsumme:") == (1 if index == 0 else 0)
             assert "Zusammengesetzt aus Aufmaßen:" in text
             assert all(f"8007.{number}" in text for number in range(11, 19))
             assert "8007.18G" in text

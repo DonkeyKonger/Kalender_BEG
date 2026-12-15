@@ -6,7 +6,7 @@ from textwrap import wrap
 from app.services.customer_pdf_form import measurement_customer_form
 from app.services.measurement_pdf_service import (
     LOGO_PATH, LOGO_RESOURCE_NAME, MatrixArea, MatrixCellValue, MatrixPosition, SimplePdf,
-    _build_logical_measurement_blocks, _build_measurement_pdf_pages, _draw_grand_total,
+    _build_logical_measurement_blocks, _build_measurement_pdf_pages,
     _draw_measurement_matrix, _draw_signature, _format_sheet_label, _line, _load_png_rgb,
     _signature_block, _template_header, _text, _text_fitted,
 )
@@ -49,7 +49,6 @@ def render_group_pdf(group):
         _draw_measurement_matrix(commands=commands, positions=page.positions, areas=page.areas,
                                  cells=page.cells, totals_by_position=page.totals_by_position)
         if number == len(pages):
-            _draw_grand_total(commands)
             customer = snapshot["customer"] or {}
             worker = workers[0] if len(workers) == 1 else {}
             notes = []

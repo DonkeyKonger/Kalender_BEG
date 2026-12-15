@@ -251,7 +251,7 @@ def test_rendered_measurement_pdf_uses_block_totals_instead_of_global_total():
             area_or_comment=f"Bereich {index:02d}",
             sort_order=index,
         )
-        for index in range(1, 14)
+        for index in range(1, 26)
     ]
     entries = [
         SiteMeasurementEntry(
@@ -266,6 +266,7 @@ def test_rendered_measurement_pdf_uses_block_totals_instead_of_global_total():
             ("Bereich 01", Decimal("10")),
             ("Bereich 02", Decimal("20")),
             ("Bereich 13", Decimal("5")),
+            ("Bereich 25", Decimal("7")),
         )
     ]
     db.add_all([site, base, item, batch, *rows, *entries])
@@ -274,18 +275,21 @@ def test_rendered_measurement_pdf_uses_block_totals_instead_of_global_total():
     content = MeasurementPdfService(db)._render_batch_pdf_content(batch=batch, mode="checked")
     page_texts = [page.extract_text() or "" for page in PdfReader(BytesIO(content)).pages]
 
-    assert len(page_texts) == 2
+    assert len(page_texts) == 3
+    assert all(text.count("Gesamtsumme:") == 1 for text in page_texts)
     assert "8007.011" in page_texts[0]
     assert "8007.012" in page_texts[1]
+    assert "8007.013" in page_texts[2]
     assert "30,00" in page_texts[0]
     assert "5,00" in page_texts[1]
-    assert all("35,00" not in page_text for page_text in page_texts)
-    assert "Fortsetzung auf folgendem Blatt" in page_texts[0]
-    assert "Fortsetzung auf folgendem Blatt" not in page_texts[1]
-    assert "Name Auftraggeber (Kunde):" in page_texts[1]
+    assert "7,00" in page_texts[2]
+    assert all("42,00" not in page_text for page_text in page_texts)
+    assert all("Fortsetzung auf folgendem Blatt" in text for text in page_texts[:-1])
+    assert "Fortsetzung auf folgendem Blatt" not in page_texts[-1]
+    assert "Name Auftraggeber (Kunde):" in page_texts[-1]
     reader = PdfReader(BytesIO(content))
-    assert not reader.pages[0].get("/Annots")
-    assert {widget.get_object()["/T"] for widget in reader.pages[1]["/Annots"]} == {
+    assert all(not page.get("/Annots") for page in reader.pages[:-1])
+    assert {widget.get_object()["/T"] for widget in reader.pages[-1]["/Annots"]} == {
         "customer_place_date", "customer_name", "customer_signature",
     }
 

@@ -104,7 +104,7 @@ MATRIX_AREA_LABEL_WIDTH = MATRIX_X - MATRIX_AREA_LABEL_X
 MATRIX_SECTION_LABEL_RIGHT = 96.3
 LOGO_RESOURCE_NAME = "ImLogo"
 LOGO_PATH = Path(__file__).resolve().parents[1] / "assets" / "beg_logo_icon.png"
-MEASUREMENT_PDF_CACHE_VERSION = "measurement-pdf-v11-position-alignment"
+MEASUREMENT_PDF_CACHE_VERSION = "measurement-pdf-v12-sheet-total-label"
 OFFICE_PDF_CONTENT_Y_OFFSET = 32
 LOGGER = logging.getLogger(__name__)
 
@@ -877,7 +877,6 @@ class MeasurementPdfService:
         )
 
         if page_number == page_count:
-            _draw_grand_total(commands)
             _signature_block(
                 commands,
                 contractor_name=submitted_by,
@@ -977,6 +976,8 @@ def _draw_measurement_matrix(
         "F2",
     )
     _text_rotated(commands, 78, 117, "Bauteil / Abschnitt", 12, "F2")
+    total_y = _baseline_between(MATRIX_TOTAL_TOP, MATRIX_BOTTOM, 7.2)
+    _text(commands, MATRIX_AREA_LABEL_X + 4, total_y, "Gesamtsumme:", 7.2, "F2")
 
     for index in range(MATRIX_COLUMN_COUNT):
         x = MATRIX_COLUMN_BOUNDARIES[index]
@@ -1211,11 +1212,6 @@ def _draw_matrix_grid(commands: list[bytes]) -> None:
     _line(commands, TABLE_RIGHT, MATRIX_BOTTOM, TABLE_RIGHT, TABLE_TOP, 1.6)
     _line(commands, TABLE_LEFT, TABLE_TOP, TABLE_RIGHT, TABLE_TOP, 1.6)
     _line(commands, TABLE_LEFT, MATRIX_BOTTOM, TABLE_RIGHT, MATRIX_BOTTOM, 1.6)
-
-
-def _draw_grand_total(commands: list[bytes]) -> None:
-    y = _baseline_between(MATRIX_TOTAL_TOP, MATRIX_BOTTOM, 7.2)
-    _text(commands, MATRIX_AREA_LABEL_X + 4, y, "Gesamtsumme:", 7.2, "F2")
 
 
 def _draw_quantity_cell(
