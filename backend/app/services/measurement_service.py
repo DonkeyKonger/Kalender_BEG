@@ -49,6 +49,7 @@ from app.schemas.measurement import (
     MobileMeasurementBatchAvailableActionsRead,
     MobileMeasurementBatchBlockReasonsRead,
     OfficeMeasurementBatchCreate,
+    OfficeMeasurementAreaRowCreate,
     MobileMeasurementFreeItemCreate,
     MeasurementTimeAnalysisExtraWorkTicketRead,
     MeasurementTimeAnalysisRead,
@@ -479,7 +480,9 @@ class MeasurementService:
         payload: MeasurementAreaRowCreate,
     ) -> MeasurementAreaRowRead:
         assignment = self._get_user_assignment(assignment_id, current_user)
-        batch = self._get_batch_for_site(batch_id, assignment.site_id)
+        # Serialize with office area-row creation so both clients allocate and
+        # validate the shared absolute row positions against the same state.
+        batch = self._get_batch_for_site(batch_id, assignment.site_id, for_update=True)
         if batch.status != "draft":
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
@@ -569,6 +572,65 @@ class MeasurementService:
         self.db.commit()
         self.db.refresh(entry)
         return self._build_entry(entry)
+
+    def create_site_area_row(
+        self,
+        *,
+        site_id: int,
+        batch_id: int,
+        current_user: User,
+        payload: OfficeMeasurementAreaRowCreate,
+    ) -> MeasurementAreaRowRead:
+        self._get_site(site_id)
+        # The batch lock serializes slot and label checks for concurrent office
+        # requests without imposing a dense order or moving existing rows.
+        batch = self._get_batch_for_site(batch_id, site_id, for_update=True)
+        self._ensure_site_batch_can_be_edited_in_office(batch)
+
+        area_or_comment = " ".join(payload.area_or_comment.split())
+        if not area_or_comment:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Bereich oder Kommentar ist erforderlich.")
+        area_key = self._measurement_area_key(area_or_comment)
+        existing_rows = list(
+            self.db.scalars(
+                select(SiteMeasurementAreaRow)
+                .where(SiteMeasurementAreaRow.measurement_batch_id == batch.id)
+                .order_by(SiteMeasurementAreaRow.sort_order, SiteMeasurementAreaRow.id)
+            ).all()
+        )
+        row_for_label = next(
+            (row for row in existing_rows if self._measurement_area_key(row.area_or_comment) == area_key),
+            None,
+        )
+        row_for_slot = next(
+            (row for row in existing_rows if row.sort_order == payload.sort_order),
+            None,
+        )
+        if row_for_label is not None and row_for_label.sort_order != payload.sort_order:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Dieser Bereich oder Ort ist bereits an einem anderen Tabellenplatz gespeichert.",
+            )
+        if row_for_slot is not None and self._measurement_area_key(row_for_slot.area_or_comment) != area_key:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Dieser Tabellenplatz ist bereits mit einem anderen Bereich oder Ort belegt.",
+            )
+        if row_for_label is not None:
+            return self._build_area_row(row_for_label)
+
+        row = SiteMeasurementAreaRow(
+            measurement_batch_id=batch.id,
+            site_id=batch.site_id,
+            area_or_comment=area_or_comment,
+            sort_order=payload.sort_order,
+            created_by_user_id=current_user.id,
+        )
+        self.db.add(row)
+        batch.updated_at = datetime.now(timezone.utc)
+        self.db.commit()
+        self.db.refresh(row)
+        return self._build_area_row(row)
 
     def create_site_free_item(
         self,

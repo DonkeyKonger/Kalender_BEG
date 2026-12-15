@@ -129,7 +129,7 @@ import { getSiteStatusMenuNavigationIndex } from "../lib/siteStatusMenu";
 import type { AssignmentRead } from "../types/matrix";
 import type { Customer, CustomerCreate } from "../types/customer";
 import type { Person } from "../types/person";
-import type { ExtraWorkTicketEntrySummary, MeasurementBase, MeasurementBaseUpdate, MeasurementEntry, MeasurementImportOptions, MeasurementItem, MeasurementItemUpdatePayload, MeasurementTimeAnalysis, MeasurementTimeAnalysisRow, MeasurementTimesheet, MeasurementWorkerOption, MobileExtraWorkTicket, MobileExtraWorkTicketEntry, MobileMeasurementBatch, MobileMeasurementFreeItemPayload, MobileMeasurementItem, OfficeMeasurementBatchPayload, ProjectFolder, ProjectFolderDocumentItem, ProjectFolderDocumentList, Site, SiteCreate, SiteUpdate } from "../types/site";
+import type { ExtraWorkTicketEntrySummary, MeasurementAreaRow, MeasurementBase, MeasurementBaseUpdate, MeasurementEntry, MeasurementImportOptions, MeasurementItem, MeasurementItemUpdatePayload, MeasurementTimeAnalysis, MeasurementTimeAnalysisRow, MeasurementTimesheet, MeasurementWorkerOption, MobileExtraWorkTicket, MobileExtraWorkTicketEntry, MobileMeasurementBatch, MobileMeasurementFreeItemPayload, MobileMeasurementItem, OfficeMeasurementBatchPayload, ProjectFolder, ProjectFolderDocumentItem, ProjectFolderDocumentList, Site, SiteCreate, SiteUpdate } from "../types/site";
 import type { TimeEntry, TimeEntryStatus } from "../types/timeEntry";
 import { CustomerFields, normalizeCustomerPayload, validateCustomerPayload } from "./CustomersPage";
 import { SiteFields, normalizeSitePayload, siteStatusOptions, toEditableSite, validateSitePayload } from "./SitesPage";
@@ -268,6 +268,7 @@ export function SiteDetailPage() {
   const [measurementBatchesLoading, setMeasurementBatchesLoading] = useState(false);
   const [measurementArchiveSwitching, setMeasurementArchiveSwitching] = useState(false);
   const measurementBatchesRequestRef = useRef(0);
+  const measurementAreaWriteVersionRef = useRef(0);
   const [measurementBatchesLoaded, setMeasurementBatchesLoaded] = useState(false);
   const [measurementBatchesError, setMeasurementBatchesError] = useState<string | null>(null);
   const [measurementArchiveMode, setMeasurementArchiveMode] = useState(false);
@@ -652,6 +653,7 @@ export function SiteDetailPage() {
       return;
     }
     const requestId = ++measurementBatchesRequestRef.current;
+    const areaWriteVersion = measurementAreaWriteVersionRef.current;
     if (switchArchive) {
       setMeasurementArchiveSwitching(true);
       setMeasurementReviewError(null);
@@ -662,6 +664,11 @@ export function SiteDetailPage() {
     try {
       const batches = await api.siteMeasurementBatches(site.id, { archivedOnly });
       if (requestId !== measurementBatchesRequestRef.current) return;
+      // A quantity edit refreshes the list. A location saved during that read
+      // must not be replaced with the older response.
+      if (areaWriteVersion !== measurementAreaWriteVersionRef.current) {
+        return loadMeasurementBatches(archivedOnly, switchArchive);
+      }
       setMeasurementBatches(batches);
       if (switchArchive) {
         // Commit mode and result together. Never flash an empty intermediate list.
@@ -984,11 +991,37 @@ export function SiteDetailPage() {
     setMeasurementTimeAnalysisLoaded(false);
   }
 
+  function updateMeasurementAreaRows(batchId: number, change: (rows: MeasurementAreaRow[]) => MeasurementAreaRow[]): void {
+    measurementAreaWriteVersionRef.current += 1;
+    const update = (batch: MobileMeasurementBatch) => batch.id === batchId
+      ? { ...batch, area_rows: change(batch.area_rows ?? []) }
+      : batch;
+    setSelectedMeasurementBatch(current => current && update(current));
+    setMeasurementBatches(current => current.map(update));
+  }
+
+  async function createMeasurementArea(batch: MobileMeasurementBatch, label: string, rowIndex: number): Promise<void> {
+    if (!site) throw new Error("Baustelle ist nicht geladen.");
+    setMeasurementReviewError(null);
+    try {
+      const row = await api.createSiteMeasurementAreaRow(site.id, batch.id, label, rowIndex);
+      updateMeasurementAreaRows(batch.id, rows => [...rows.filter(existing => existing.id !== row.id), row]);
+    } catch (error) {
+      setMeasurementReviewError(readApiError(error, "Bauteil oder Ort konnte nicht gespeichert werden."));
+      throw error;
+    }
+  }
+
   async function renameMeasurementArea(batch: MobileMeasurementBatch, previous: string, replacement: string): Promise<void> {
     if (!site) return;
     setMeasurementReviewError(null);
     try {
       const items = await api.renameSiteMeasurementArea(site.id, batch.id, previous, replacement);
+      updateMeasurementAreaRows(batch.id, rows => rows.map(row =>
+        getMeasurementAreaKey(row.area_or_comment) === getMeasurementAreaKey(previous)
+          ? { ...row, area_or_comment: replacement }
+          : row
+      ));
       setMeasurementBatchItems(orderMeasurementItemsByColumnPosition(items));
       invalidateMeasurementContentSummary();
     } catch (error) {
@@ -1842,6 +1875,7 @@ export function SiteDetailPage() {
           onDeleteBatch={deleteMeasurementBatch}
           onRestoreBatch={restoreMeasurementBatch}
           onUpdateEntry={updateMeasurementEntry}
+          onCreateArea={createMeasurementArea}
           onRenameArea={renameMeasurementArea}
           onCreateEntry={createMeasurementEntry}
           onCreateFreeItem={createMeasurementFreeItem}
@@ -5284,6 +5318,7 @@ function MeasurementTab({
   onDeleteBatch,
   onRestoreBatch,
   onUpdateEntry,
+  onCreateArea,
   onRenameArea,
   onCreateEntry,
   onCreateFreeItem,
@@ -5351,6 +5386,7 @@ function MeasurementTab({
   onDeleteBatch: (batch: MobileMeasurementBatch) => Promise<void>;
   onRestoreBatch: (batch: MobileMeasurementBatch) => Promise<void>;
   onUpdateEntry: (batch: MobileMeasurementBatch, entryId: number, payload: { area_or_comment: string; quantity: number }) => Promise<void>;
+  onCreateArea: (batch: MobileMeasurementBatch, label: string, rowIndex: number) => Promise<void>;
   onRenameArea: (batch: MobileMeasurementBatch, previous: string, replacement: string) => Promise<void>;
   onCreateEntry: (batch: MobileMeasurementBatch, measurementItemId: number, payload: { area_or_comment: string; quantity: number }) => Promise<void>;
   onCreateFreeItem: (batch: MobileMeasurementBatch, payload: MobileMeasurementFreeItemPayload) => Promise<MobileMeasurementItem>;
@@ -5564,6 +5600,7 @@ function MeasurementTab({
           onDeleteBatch={onDeleteBatch}
           onRestoreBatch={onRestoreBatch}
           onUpdateEntry={onUpdateEntry}
+          onCreateArea={onCreateArea}
           onRenameArea={onRenameArea}
           onCreateEntry={onCreateEntry}
           onCreateFreeItem={onCreateFreeItem}
@@ -6316,32 +6353,53 @@ type MeasurementSuggestionState = {
 } | null;
 
 
-type MeasurementMatrixAreaRow = {
-  key: string;
-  label: string;
-  firstIndex: number;
-  sortRank: number;
-};
+type MeasurementMatrixAreaRow = { key: string; label: string; rowIndex: number; storedLabel: string; hasSavedSlot: boolean };
 
-function buildMeasurementMatrixAreaRows(items: MobileMeasurementItem[]): MeasurementMatrixAreaRow[] {
-  const rows: MeasurementMatrixAreaRow[] = [];
-  const seen = new Set<string>();
-  let firstIndex = 0;
+function buildMeasurementMatrixAreaRows(
+  items: MobileMeasurementItem[], persistedAreas: MeasurementAreaRow[] | undefined, minimumRows: number,
+): MeasurementMatrixAreaRow[] {
+  const slots = new Map<number, string>();
+  const known = new Set<string>();
+  for (const area of [...(persistedAreas ?? [])].sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)) {
+    const label = normalizeMeasurementAreaLabel(area.area_or_comment);
+    const key = getMeasurementAreaKey(label);
+    if (!label || known.has(key)) continue;
+    // Older mobile rows can share a sort order. Keep both in their saved order.
+    let index = Math.max(0, area.sort_order);
+    while (slots.has(index)) index++;
+    slots.set(index, area.area_or_comment);
+    known.add(key);
+  }
 
+  // Older batches can contain quantities without separate location rows. Use
+  // the first entry for each location, independently of the column being edited.
+  const legacyRows = new Map<string, { label: string; firstEntryId: number }>();
   for (const item of items) {
     for (const entry of item.entries) {
       const label = normalizeMeasurementAreaLabel(entry.area_or_comment);
       const key = getMeasurementAreaKey(label);
-      if (!label || seen.has(key)) {
-        continue;
+      if (!label || known.has(key)) continue;
+      const previous = legacyRows.get(key);
+      if (!previous || entry.id < previous.firstEntryId) {
+        legacyRows.set(key, { label: entry.area_or_comment, firstEntryId: entry.id });
       }
-      seen.add(key);
-      rows.push({ key, label, firstIndex, sortRank: getMeasurementAreaSortRank(label, firstIndex) });
-      firstIndex += 1;
     }
   }
-
-  return rows.sort((left, right) => left.sortRank - right.sortRank || left.firstIndex - right.firstIndex);
+  let nextIndex = 0;
+  for (const row of [...legacyRows.values()].sort((a, b) =>
+    getMeasurementAreaSortRank(a.label) - getMeasurementAreaSortRank(b.label) || a.firstEntryId - b.firstEntryId
+  )) {
+    while (slots.has(nextIndex)) nextIndex++;
+    slots.set(nextIndex++, row.label);
+  }
+  let count = minimumRows;
+  for (const index of slots.keys()) count = Math.max(count, index + 1);
+  return Array.from({ length: count }, (_, rowIndex) => {
+    const storedLabel = slots.get(rowIndex) ?? "";
+    const label = normalizeMeasurementAreaLabel(storedLabel);
+    const key = label ? getMeasurementAreaKey(label) : `placeholder-area-${rowIndex + 1}`;
+    return { rowIndex, label, key, storedLabel, hasSavedSlot: Boolean(label) && known.has(key) };
+  });
 }
 
 function normalizeMeasurementAreaLabel(value: string): string {
@@ -6392,7 +6450,7 @@ function getMeasurementAreaKey(value: string): string {
   return normalizeMeasurementAreaLabel(value).toLocaleLowerCase("de-DE");
 }
 
-function getMeasurementAreaSortRank(label: string, fallbackIndex: number): number {
+function getMeasurementAreaSortRank(label: string): number {
   const normalized = normalizeMeasurementAreaLabel(label);
   const upper = normalized.toUpperCase();
   if (upper === "UG") {
@@ -6414,7 +6472,7 @@ function getMeasurementAreaSortRank(label: string, fallbackIndex: number): numbe
   if (upper.includes("AUSSEN") || upper.includes("AUßEN")) {
     return 920;
   }
-  return 1000 + fallbackIndex;
+  return 1000;
 }
 
 function getMeasurementCellQuantity(entries: MobileMeasurementItem["entries"]): number {
@@ -6523,6 +6581,7 @@ function MeasurementReviewPanel({
   onDeleteBatch,
   onRestoreBatch,
   onUpdateEntry,
+  onCreateArea,
   onRenameArea,
   onCreateEntry,
   onCreateFreeItem,
@@ -6567,6 +6626,7 @@ function MeasurementReviewPanel({
   onDeleteBatch: (batch: MobileMeasurementBatch) => Promise<void>;
   onRestoreBatch: (batch: MobileMeasurementBatch) => Promise<void>;
   onUpdateEntry: (batch: MobileMeasurementBatch, entryId: number, payload: { area_or_comment: string; quantity: number }) => Promise<void>;
+  onCreateArea: (batch: MobileMeasurementBatch, label: string, rowIndex: number) => Promise<void>;
   onRenameArea: (batch: MobileMeasurementBatch, previous: string, replacement: string) => Promise<void>;
   onCreateEntry: (batch: MobileMeasurementBatch, measurementItemId: number, payload: { area_or_comment: string; quantity: number }) => Promise<void>;
   onCreateFreeItem: (batch: MobileMeasurementBatch, payload: MobileMeasurementFreeItemPayload) => Promise<MobileMeasurementItem>;
@@ -6862,6 +6922,7 @@ function MeasurementReviewPanel({
             savingEntryId={savingEntryId}
             onDraftSave={(entry, draft) => void saveEntryDraft(selectedBatch, entry, draft)}
             onDraftReset={resetEntryDraft}
+            onCreateArea={(label, rowIndex) => onCreateArea(selectedBatch, label, rowIndex)}
             onRenameArea={(previous, replacement) => onRenameArea(selectedBatch, previous, replacement)}
             onCellCreate={(item, areaLabel, quantity) => onCreateEntry(selectedBatch, item.id, { area_or_comment: areaLabel, quantity })}
             onFreeItemCreate={(payload) => onCreateFreeItem(selectedBatch, payload)}
@@ -7056,6 +7117,29 @@ function MeasurementReviewPanel({
   );
 }
 
+function MeasurementAreaLabelInput({ label, disabled, onEdit, onCommit }: {
+  label: string;
+  disabled: boolean;
+  onEdit: (value: string) => void;
+  onCommit: () => Promise<string | null>;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <input className="measurement-area-input" value={draft ?? label} disabled={disabled}
+      placeholder={label ? undefined : "Bereich / Ort"} aria-label="Bauteil oder Ort"
+      onChange={event => {
+        setDraft(event.currentTarget.value);
+        onEdit(event.currentTarget.value);
+      }}
+      onBlur={async () => {
+        if (draft === null) return;
+        const saved = await onCommit();
+        if (saved !== null) setDraft(current => current === draft ? null : current);
+      }}
+    />
+  );
+}
+
 function MeasurementReviewTable({
   marksCacheKey = null,
   items,
@@ -7067,6 +7151,7 @@ function MeasurementReviewTable({
   savingEntryId,
   onDraftSave,
   onDraftReset,
+  onCreateArea,
   onRenameArea,
   onCellCreate,
   onFreeItemCreate,
@@ -7083,6 +7168,7 @@ function MeasurementReviewTable({
   savingEntryId: number | null;
   onDraftSave: (entry: MobileMeasurementItem["entries"][number], draft: MeasurementEntryDraft | undefined) => void;
   onDraftReset: (entry: MobileMeasurementItem["entries"][number]) => void;
+  onCreateArea: (label: string, rowIndex: number) => Promise<void>;
   onRenameArea: (previous: string, replacement: string) => Promise<void>;
   onCellCreate: (item: { id: number; position: string }, areaLabel: string, quantity: number) => Promise<void>;
   onFreeItemCreate: (payload: MobileMeasurementFreeItemPayload) => Promise<MobileMeasurementItem>;
@@ -7092,7 +7178,9 @@ function MeasurementReviewTable({
   const tableWrapRef = useRef<HTMLDivElement | null>(null);
   const markTableRef = useRef<HTMLTableElement | null>(null);
   const markEvents = useMeasurementReviewMarks(markTableRef, marksCacheKey);
-  const areaLabelDraftsRef = useRef<Record<string, string>>({});
+  const areaLabelDraftsRef = useRef(new Map<number, string>());
+  const [areaValidationError, setAreaValidationError] = useState<string | null>(null);
+  const pendingAreaSavesRef = useRef(new Map<number, { label: string; result: Promise<string | null> }>());
   const savingCellKeysRef = useRef<Set<string>>(new Set());
   const pendingCreatedCellFocusRef = useRef<{ cellKey: string; source: HTMLInputElement } | null>(null);
   const pendingNewAreaFocusRef = useRef(false);
@@ -7101,7 +7189,6 @@ function MeasurementReviewTable({
   const [manualColumnDrafts, setManualColumnDrafts] = useState<Record<string, MeasurementManualColumnDraft>>({});
   const [manualColumnTotals, setManualColumnTotals] = useState<Record<string, number>>({});
   const [suggestionState, setSuggestionState] = useState<MeasurementSuggestionState>(null);
-  const [areaDraftVersion, setAreaDraftVersion] = useState(0);
   const [savingPositionItemId, setSavingPositionItemId] = useState<number | null>(null);
   // The draft input is reused for the next empty column after creation. Move
   // Enter's focus to the persisted cell instead, once React has rendered it.
@@ -7119,15 +7206,6 @@ function MeasurementReviewTable({
     pendingCreatedCellFocusRef.current = null;
     target.focus({ preventScroll: true });
   });
-  const areaRows = useMemo(() => {
-    const rows = buildMeasurementMatrixAreaRows(items);
-    for (const area of persistedAreas ?? []) {
-      const label = normalizeMeasurementAreaLabel(area.area_or_comment);
-      const key = getMeasurementAreaKey(label);
-      if (label && !rows.some(row => row.key === key)) rows.push({ key, label, firstIndex: rows.length, sortRank: area.sort_order });
-    }
-    return rows;
-  }, [items, persistedAreas]);
   const activeManualColumnIndexes = useMemo(() => Object.entries(manualColumnDrafts)
     .filter(([columnKey, draft]) => (
       columnKey.startsWith(`${MEASUREMENT_OFFICE_EXTRA_COLUMN_KEY}-`)
@@ -7179,20 +7257,10 @@ function MeasurementReviewTable({
       })),
     ];
   }, [items, fillerColumnCount, freeInputColumnCount, freePositionOnly]);
-  const displayAreaRows: Array<MeasurementMatrixAreaRow & { isPlaceholder?: boolean }> = useMemo(() => {
-    const placeholderCount = Math.max(0, minimumAreaRowCount - areaRows.length);
-    const placeholderAreaRows = Array.from({ length: placeholderCount }, (_, index) => ({
-      key: `placeholder-area-${index + 1}`,
-      label: "",
-      firstIndex: areaRows.length + index,
-      sortRank: Number.MAX_SAFE_INTEGER - MEASUREMENT_TABLE_MIN_AREA_ROWS + index,
-      isPlaceholder: true,
-    }));
-    return [
-      ...areaRows.map((area) => ({ ...area, isPlaceholder: false })),
-      ...placeholderAreaRows,
-    ];
-  }, [areaRows, minimumAreaRowCount]);
+  const displayAreaRows: MeasurementMatrixAreaRow[] = useMemo(
+    () => buildMeasurementMatrixAreaRows(items, persistedAreas, minimumAreaRowCount),
+    [items, persistedAreas, minimumAreaRowCount],
+  );
   useLayoutEffect(() => {
     if (!pendingNewAreaFocusRef.current) return;
     pendingNewAreaFocusRef.current = false;
@@ -7205,7 +7273,7 @@ function MeasurementReviewTable({
   function addAreaRow(): void {
     if (!canEditRows || reviewActionLoading) return;
     pendingNewAreaFocusRef.current = true;
-    setMinimumAreaRowCount((current) => Math.max(current, areaRows.length) + 1);
+    setMinimumAreaRowCount((current) => Math.max(current, displayAreaRows.length) + 1);
   }
   const entryGroups = useMemo(() => {
     const groups = new Map<string, MobileMeasurementItem["entries"]>();
@@ -7315,40 +7383,56 @@ function MeasurementReviewTable({
   }
 
   function getAreaLabel(area: MeasurementMatrixAreaRow): string {
-    return areaLabelDraftsRef.current[area.key] ?? area.label;
+    return areaLabelDraftsRef.current.get(area.rowIndex) ?? area.label;
   }
 
-  function updateAreaLabelDraft(areaKey: string, value: string): void {
-    areaLabelDraftsRef.current[areaKey] = value;
-  }
+  function saveAreaLabelDraft(area: MeasurementMatrixAreaRow): Promise<string | null> {
+    const index = area.rowIndex;
+    const draft = areaLabelDraftsRef.current.get(index);
+    if (draft === undefined && !pendingAreaSavesRef.current.has(index)) {
+      return Promise.resolve(area.storedLabel);
+    }
+    const nextLabel = normalizeMeasurementAreaLabel(draft ?? area.label);
+    const pending = pendingAreaSavesRef.current.get(index);
+    if (pending?.label === nextLabel) return pending.result;
+    if (nextLabel && displayAreaRows.some(row =>
+      row.rowIndex !== index && row.label && row.key === getMeasurementAreaKey(nextLabel)
+    )) {
+      setAreaValidationError(`„${nextLabel}“ ist bereits in einer anderen Zeile eingetragen.`);
+      return Promise.resolve(null);
+    }
+    setAreaValidationError(null);
 
-  function clearAreaLabelDraft(areaKey: string): void {
-    if (areaLabelDraftsRef.current[areaKey] === undefined) {
-      return;
+    // Blur and the first quantity can be saved back-to-back. Keep writes in
+    // order for this one row while other locations remain independently editable.
+    async function persist(): Promise<string | null> {
+      const previous = pending ? await pending.result : area.storedLabel;
+      if (previous === null) return null;
+      if (!nextLabel || nextLabel === normalizeMeasurementAreaLabel(previous)) return previous;
+      try {
+        if (previous) {
+          if (!pending && !area.hasSavedSlot) await onCreateArea(previous, index);
+          await onRenameArea(previous, nextLabel);
+        } else {
+          await onCreateArea(nextLabel, index);
+        }
+        return nextLabel;
+      } catch {
+        // Keep the draft available for a retry. The parent shows the server error.
+        return null;
+      }
     }
-    delete areaLabelDraftsRef.current[areaKey];
-    setAreaDraftVersion((version) => version + 1);
-  }
-
-  async function saveAreaLabelDraft(area: MeasurementMatrixAreaRow & { isPlaceholder?: boolean }): Promise<void> {
-    if (area.isPlaceholder || !canEditRows || reviewActionLoading) {
-      return;
-    }
-    const nextLabel = getAreaLabel(area).trim().replace(/\s+/g, " ");
-    if (!nextLabel || nextLabel === area.label) {
-      return;
-    }
-    const savingKey = `area-${area.key}`;
-    if (savingCellKeysRef.current.has(savingKey)) return;
-    savingCellKeysRef.current.add(savingKey);
-    try {
-      await onRenameArea(area.label, nextLabel);
-    } catch {
-      // Parent presents the server error; restore the actual saved label.
-    } finally {
-      savingCellKeysRef.current.delete(savingKey);
-      clearAreaLabelDraft(area.key);
-    }
+    const result = persist().then(saved => {
+      if (pendingAreaSavesRef.current.get(index)?.result === result) {
+        pendingAreaSavesRef.current.delete(index);
+        if (saved !== null && areaLabelDraftsRef.current.get(index) === draft) {
+          areaLabelDraftsRef.current.delete(index);
+        }
+      }
+      return saved;
+    });
+    pendingAreaSavesRef.current.set(index, { label: nextLabel, result });
+    return result;
   }
 
   function getManualColumnDraft(columnKey: string): MeasurementManualColumnDraft {
@@ -7491,26 +7575,24 @@ function MeasurementReviewTable({
   ): Promise<void> {
     const value = input.value;
     const quantity = parseMeasurementQuantityInput(value);
-    const areaLabel = getAreaLabel(area).trim();
     if (value.trim() === "") {
       return;
     }
-    if (!areaLabel || quantity === null) {
+    if (!getAreaLabel(area).trim() || quantity === null) {
       input.value = "";
       return;
     }
 
-    const cellKey = `${area.key}-${item.id}`;
+    const cellKey = `${area.rowIndex}-${item.id}`;
     if (savingCellKeysRef.current.has(cellKey)) {
       return;
     }
     savingCellKeysRef.current.add(cellKey);
     try {
+      const areaLabel = await saveAreaLabelDraft(area);
+      if (!areaLabel) return;
       await onCellCreate(item, areaLabel, quantity);
       input.value = "";
-      if (area.key.startsWith("placeholder-area-")) {
-        clearAreaLabelDraft(area.key);
-      }
     } finally {
       savingCellKeysRef.current.delete(cellKey);
     }
@@ -7524,11 +7606,10 @@ function MeasurementReviewTable({
   ): Promise<void> {
     const value = input.value;
     const quantity = parseMeasurementQuantityInput(value);
-    const areaLabel = getAreaLabel(area).trim();
     if (value.trim() === "") {
       return;
     }
-    if (!areaLabel || quantity === null) {
+    if (!getAreaLabel(area).trim() || quantity === null) {
       input.value = "";
       updateManualColumnTotal(columnKey);
       return;
@@ -7542,12 +7623,14 @@ function MeasurementReviewTable({
       return;
     }
 
-    const cellKey = `${area.key}-${columnKey}`;
+    const cellKey = `${area.rowIndex}-${columnKey}`;
     if (savingCellKeysRef.current.has(cellKey)) {
       return;
     }
     savingCellKeysRef.current.add(cellKey);
     try {
+      const areaLabel = await saveAreaLabelDraft(area);
+      if (!areaLabel) return;
       const createdItem = await onFreeItemCreate({
         position: position || null,
         description,
@@ -7563,9 +7646,6 @@ function MeasurementReviewTable({
         };
       }
       input.value = "";
-      if (area.key.startsWith("placeholder-area-")) {
-        clearAreaLabelDraft(area.key);
-      }
       clearManualColumnDraft(columnKey);
       setSuggestionState(null);
     } finally {
@@ -7644,15 +7724,15 @@ function MeasurementReviewTable({
     }
   }
 
-  function saveExistingQuantityDraft(entry: MobileMeasurementItem["entries"][number], input: HTMLInputElement): void {
-    onDraftSave(entry, {
-      area_or_comment: entry.area_or_comment,
-      quantity: input.value,
-    });
+  async function saveExistingQuantityDraft(area: MeasurementMatrixAreaRow, entry: MeasurementEntry, input: HTMLInputElement): Promise<void> {
+    const quantity = input.value;
+    const label = await saveAreaLabelDraft(area);
+    if (label) onDraftSave(entry, { area_or_comment: label, quantity });
   }
 
   return (
     <div className="measurement-table-surface measurement-review-table-wrap" ref={tableWrapRef} role="region" aria-label="Tabellarische Aufmaßaufstellung">
+      {areaValidationError && <div className="project-record-empty-state is-error" role="alert">{areaValidationError}</div>}
       <table className="measurement-table-view measurement-matrix-table measurement-review-table" style={tableStyle}
         ref={markTableRef} {...markEvents}
         onKeyDown={(event) => navigateMeasurementTable(event.nativeEvent, event.currentTarget)}>
@@ -7954,17 +8034,11 @@ function MeasurementReviewTable({
           {displayAreaRows.map((area) => {
             const areaLabel = getAreaLabel(area);
             return (
-            <tr key={area.key} data-review-row={`area:${area.key}`}>
-              <th className={`measurement-matrix-axis measurement-matrix-area-axis${area.isPlaceholder ? " is-placeholder-row" : ""}`} scope="row">
-                <input
-                  key={`${area.key}-${areaDraftVersion}`}
-                  className="measurement-area-input"
-                  defaultValue={areaLabel}
-                  disabled={!canEditRows || reviewActionLoading}
-                  placeholder={area.isPlaceholder ? "Bereich / Ort" : undefined}
-                  aria-label="Bauteil oder Ort"
-                  onInput={(event) => updateAreaLabelDraft(area.key, event.currentTarget.value)}
-                  onBlur={() => void saveAreaLabelDraft(area)}
+            <tr key={area.rowIndex} data-review-row={`area:${area.key}`}>
+              <th className={`measurement-matrix-axis measurement-matrix-area-axis${area.label ? "" : " is-placeholder-row"}`} scope="row">
+                <MeasurementAreaLabelInput label={area.label} disabled={!canEditRows || reviewActionLoading}
+                  onEdit={value => areaLabelDraftsRef.current.set(area.rowIndex, value)}
+                  onCommit={() => saveAreaLabelDraft(area)}
                 />
               </th>
               {displayColumns.map((column) => {
@@ -8013,7 +8087,7 @@ function MeasurementReviewTable({
                   );
                 }
                 const item = column.item;
-                const entries = getCellEntries(item, area.key);
+                const entries = area.label ? getCellEntries(item, area.key) : [];
                 if (entries.length === 0) {
                   return (
                     <td className="measurement-matrix-empty-cell" key={column.key}>
@@ -8058,11 +8132,11 @@ function MeasurementReviewTable({
                       aria-label={`Menge ${areaLabel || "ohne Bereich"} für ${item.position}`}
                       data-measurement-cell={`${item.id}:${area.key}`}
                       onInput={(event) => syncMeasurementNegativeInputClass(event.currentTarget)}
-                      onBlur={(event) => saveExistingQuantityDraft(entry, event.currentTarget)}
+                      onBlur={(event) => void saveExistingQuantityDraft(area, entry, event.currentTarget)}
                       onKeyDown={(event) => {
                         if (event.key === "Enter") {
                           event.preventDefault();
-                          saveExistingQuantityDraft(entry, event.currentTarget);
+                          void saveExistingQuantityDraft(area, entry, event.currentTarget);
                         }
                         if (event.key === "Escape") {
                           event.currentTarget.value = displayedQuantity;

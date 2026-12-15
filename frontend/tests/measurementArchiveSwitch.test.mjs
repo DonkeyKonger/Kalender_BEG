@@ -11,7 +11,7 @@ function harness() {
   const state = {MeasurementBatches: [{id:1}], MeasurementArchiveMode:false, MeasurementBatchesLoaded:true};
   const requests = [];
   const context = {
-    site:{id:7}, measurementArchiveMode:false, measurementBatchesRequestRef:{current:0},
+    site:{id:7}, measurementArchiveMode:false, measurementBatchesRequestRef:{current:0}, measurementAreaWriteVersionRef:{current:0},
     readApiError: () => "Testfehler",
     api:{siteMeasurementBatches: (site, options) => new Promise((resolve,reject) => requests.push({site,options,resolve,reject}))},
     ...Object.fromEntries(["MeasurementBatches", "MeasurementArchiveMode", "MeasurementBatchesLoaded", "MeasurementBatchesLoading", "MeasurementArchiveSwitching", "MeasurementBatchesError", "MeasurementReviewError", "MeasurementReviewMessage", "SelectedMeasurementBatch", "MeasurementBatchItems"].map(name=>[`set${name}`, value=>{state[name]=typeof value==='function'?value(state[name]):value;}])),
@@ -72,4 +72,18 @@ test("obsolete request cannot overwrite another request or a different site's st
   h.requests[1].resolve([{id:100}]);
   await latest;
   assert.deepEqual(h.state.MeasurementBatches,[{id:1}]);
+});
+
+test("a list read started before a location save cannot erase the newly saved row", async () => {
+  const h = harness();
+  const saved = { id: 1, area_rows: [{ id: 30, area_or_comment: "Überschrift", sort_order: 0 }] };
+  const pending = h.load();
+  h.context.measurementAreaWriteVersionRef.current++;
+  h.state.SelectedMeasurementBatch = saved;
+  h.requests[0].resolve([{ id: 1, area_rows: [] }]);
+  await Promise.resolve();
+  assert.deepEqual(h.state.SelectedMeasurementBatch, saved);
+  h.requests[1].resolve([saved]);
+  await pending;
+  assert.deepEqual(h.state.MeasurementBatches, [saved]);
 });

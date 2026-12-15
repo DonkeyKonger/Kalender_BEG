@@ -121,6 +121,11 @@ class MeasurementAreaRowCreate(BaseModel):
         return value
 
 
+class OfficeMeasurementAreaRowCreate(MeasurementAreaRowCreate):
+    # Absolute, zero-based matrix row. Gaps are intentional and must survive.
+    sort_order: int = Field(..., ge=0, le=9999)
+
+
 class MeasurementAreaRowRead(BaseModel):
     id: int
     measurement_batch_id: int

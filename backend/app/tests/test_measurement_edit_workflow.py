@@ -9,7 +9,7 @@ from app.tests.test_measurement_service import db_session, create_site, create_m
 from app.models.site_measurement_item import SiteMeasurementBatch, SiteMeasurementItem, SiteMeasurementEntry, SiteMeasurementAreaRow
 from app.models.user import User
 from app.models.enums import UserRole
-from app.schemas.measurement import MeasurementItemUpdate, MeasurementEntryCreate, MobileMeasurementFreeItemCreate, CustomerSignatureCreate
+from app.schemas.measurement import CustomerSignatureCreate, MeasurementAreaRowCreate, MeasurementEntryCreate, MeasurementItemUpdate, MobileMeasurementFreeItemCreate, OfficeMeasurementAreaRowCreate
 from app.services.measurement_service import MeasurementService
 from app.services.measurement_pdf_service import MeasurementPdfService
 
@@ -70,6 +70,124 @@ def test_suggested_office_column_stays_right_after_first_and_subsequent_quantiti
     assert next(item for item in rows if item.id == target.id).entries == []
 
 
+def test_office_area_row_persists_absolute_sparse_position_without_quantity(case):
+    c = case
+    original_entry = (c.entry.id, c.entry.quantity, c.entry.area_or_comment)
+
+    created = c.service.create_site_area_row(
+        site_id=c.site.id,
+        batch_id=c.batch.id,
+        current_user=c.user,
+        payload=OfficeMeasurementAreaRowCreate(area_or_comment="  Beschriftete   Zeile  ", sort_order=7),
+    )
+
+    assert (created.area_or_comment, created.sort_order, created.created_by_user_id) == (
+        "Beschriftete Zeile", 7, c.user.id,
+    )
+    c.db.expire_all()
+    assert [(row.area_or_comment, row.sort_order) for row in c.batch.area_rows] == [
+        ("EG BTB", 1),
+        ("Beschriftete Zeile", 7),
+    ]
+    assert (c.entry.id, c.entry.quantity, c.entry.area_or_comment) == original_entry
+
+
+def test_office_area_rows_keep_label_only_row_before_quantity_room_in_pdf(case):
+    c = case
+    c.batch.area_rows[0].sort_order = 1
+    c.db.commit()
+
+    c.service.create_site_area_row(
+        site_id=c.site.id,
+        batch_id=c.batch.id,
+        current_user=c.user,
+        payload=OfficeMeasurementAreaRowCreate(area_or_comment="Bauteil ohne Menge", sort_order=0),
+    )
+
+    _positions, areas, cells, _totals = MeasurementPdfService(c.db)._build_matrix(
+        c.batch,
+        mode="current",
+    )
+    assert [area.label for area in areas] == ["Bauteil ohne Menge", "EG BTB"]
+    assert cells[("eg btb", c.item.id)].quantity == Decimal("34")
+    assert all(area_key != "bauteil ohne menge" for area_key, _item_id in cells)
+    assert [(entry.id, entry.quantity) for entry in c.batch.entries] == [(c.entry.id, Decimal("34"))]
+
+
+def test_office_area_row_materializes_entry_label_without_rewriting_entry(case):
+    c = case
+    c.db.delete(c.batch.area_rows[0])
+    c.db.commit()
+    before = (c.entry.id, c.entry.quantity, c.entry.area_or_comment, c.entry.updated_at)
+
+    created = c.service.create_site_area_row(
+        site_id=c.site.id,
+        batch_id=c.batch.id,
+        current_user=c.user,
+        payload=OfficeMeasurementAreaRowCreate(area_or_comment="  EG   BTB ", sort_order=5),
+    )
+
+    assert (created.area_or_comment, created.sort_order) == ("EG BTB", 5)
+    assert (c.entry.id, c.entry.quantity, c.entry.area_or_comment, c.entry.updated_at) == before
+
+
+def test_office_area_row_is_idempotent_only_for_same_label_and_position(case):
+    c = case
+    first = c.service.create_site_area_row(
+        site_id=c.site.id,
+        batch_id=c.batch.id,
+        current_user=c.user,
+        payload=OfficeMeasurementAreaRowCreate(area_or_comment="Raum 101", sort_order=4),
+    )
+    same = c.service.create_site_area_row(
+        site_id=c.site.id,
+        batch_id=c.batch.id,
+        current_user=c.user,
+        payload=OfficeMeasurementAreaRowCreate(area_or_comment="  RAUM   101 ", sort_order=4),
+    )
+
+    assert same.id == first.id
+    assert len([row for row in c.batch.area_rows if row.sort_order == 4]) == 1
+
+    for payload, detail in [
+        (OfficeMeasurementAreaRowCreate(area_or_comment="Anderer Raum", sort_order=4), "Tabellenplatz"),
+        (OfficeMeasurementAreaRowCreate(area_or_comment="Raum 101", sort_order=9), "anderen Tabellenplatz"),
+    ]:
+        with pytest.raises(HTTPException) as error:
+            c.service.create_site_area_row(
+                site_id=c.site.id,
+                batch_id=c.batch.id,
+                current_user=c.user,
+                payload=payload,
+            )
+        assert error.value.status_code == 409
+        assert detail in error.value.detail
+        c.db.rollback()
+
+
+def test_mobile_area_row_creation_locks_the_same_batch_as_office(case, monkeypatch):
+    c = case
+    c.batch.status = "draft"
+    c.db.commit()
+    original_get_batch = c.service._get_batch_for_site
+    lock_flags = []
+
+    def get_batch(batch_id, site_id, **kwargs):
+        lock_flags.append(kwargs.get("for_update", False))
+        return original_get_batch(batch_id, site_id, **kwargs)
+
+    monkeypatch.setattr(c.service, "_get_batch_for_site", get_batch)
+    created = c.service.create_mobile_area_row(
+        assignment_id=1,
+        batch_id=c.batch.id,
+        current_user=c.user,
+        payload=MeasurementAreaRowCreate(area_or_comment="Mobil ergänzt"),
+    )
+
+    assert lock_flags == [True]
+    assert created.sort_order == 2
+
+
 @pytest.mark.parametrize("workflow", ["draft", "submitted", "reviewed", "customer_signed"])
 @pytest.mark.parametrize("origin,mode", [("MONTEUR", "OFFER_BASED"), ("OFFICE", "OFFER_BASED"), ("MONTEUR", "BLANK"), ("OFFICE", "BLANK")])
 def test_every_field_editable_before_completion_without_changing_other_batches(case, workflow, origin, mode):
@@ -117,6 +235,7 @@ def test_completed_content_locked_through_every_office_write_route(case, workflo
         lambda: c.service.update_site_entry(site_id=c.site.id, batch_id=c.batch.id, entry_id=c.entry.id, payload=MeasurementEntryCreate(area_or_comment="UG", quantity=1)),
         lambda: c.service.create_site_entry(site_id=c.site.id, batch_id=c.batch.id, measurement_item_id=c.item.id, current_user=c.user, payload=MeasurementEntryCreate(area_or_comment="UG", quantity=1)),
         lambda: c.service.create_site_free_item(site_id=c.site.id, batch_id=c.batch.id, current_user=c.user, payload=MobileMeasurementFreeItemCreate(description="Verboten", unit="m")),
+        lambda: c.service.create_site_area_row(site_id=c.site.id, batch_id=c.batch.id, current_user=c.user, payload=OfficeMeasurementAreaRowCreate(area_or_comment="UG", sort_order=4)),
         lambda: c.service.delete_site_free_item(site_id=c.site.id, batch_id=c.batch.id, measurement_item_id=c.item.id),
         lambda: c.service.rename_site_batch_area(site_id=c.site.id, batch_id=c.batch.id, previous="EG BTB", replacement="UG"),
         lambda: c.service.reset_site_batch_to_submitted(site_id=c.site.id, batch_id=c.batch.id),

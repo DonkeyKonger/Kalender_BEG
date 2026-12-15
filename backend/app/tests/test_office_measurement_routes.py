@@ -10,6 +10,7 @@ from app.api.routes import sites
 from app.core.database import get_db
 from app.models.enums import MeasurementBatchOrigin, MeasurementPositionMode, UserRole
 from app.schemas.measurement import (
+    MeasurementAreaRowRead,
     MobileMeasurementBatchAvailableActionsRead,
     MobileMeasurementBatchBlockReasonsRead,
     MobileMeasurementBatchRead,
@@ -96,6 +97,21 @@ class FakeMeasurementService:
         assert (site_id, batch_id, previous, replacement) == (8, 12, "EG", "1. OG")
         return []
 
+    def create_site_area_row(self, *, site_id, batch_id, current_user, payload):
+        assert (site_id, batch_id, current_user.id) == (8, 12, 7)
+        now = datetime.now(timezone.utc)
+        return MeasurementAreaRowRead(
+            id=31,
+            measurement_batch_id=batch_id,
+            site_id=site_id,
+            area_or_comment=payload.area_or_comment,
+            sort_order=payload.sort_order,
+            created_by_user_id=current_user.id,
+            created_by_name=None,
+            created_at=now,
+            updated_at=now,
+        )
+
 
 def api_client(monkeypatch, user) -> TestClient:
     app = FastAPI()
@@ -118,6 +134,40 @@ PAYLOAD = {
 def test_atomic_area_edit_respects_office_permissions(monkeypatch, user, expected):
     response = api_client(monkeypatch, user).patch("/api/sites/8/measurement-batches/12/area", json={"previous": "EG", "replacement": "1. OG"})
     assert response.status_code == expected
+
+
+@pytest.mark.parametrize("user,expected", [
+    (current_user(UserRole.PROJECT_MANAGER), 201),
+    (current_user(UserRole.ADMIN), 201),
+    (current_user(UserRole.OFFICE, "sites"), 201),
+    (current_user(UserRole.OFFICE, "calendar"), 201),
+    (current_user(UserRole.MONTEUR), 403),
+    (current_user(UserRole.OFFICE), 403),
+])
+def test_area_row_create_uses_existing_office_write_permissions(monkeypatch, user, expected):
+    response = api_client(monkeypatch, user).post(
+        "/api/sites/8/measurement-batches/12/area-rows",
+        json={"area_or_comment": "Raum 101", "sort_order": 7},
+    )
+    assert response.status_code == expected
+    if expected == 201:
+        assert response.json()["area_or_comment"] == "Raum 101"
+        assert response.json()["sort_order"] == 7
+
+
+@pytest.mark.parametrize("payload", [
+    {},
+    {"area_or_comment": "Raum 101"},
+    {"area_or_comment": "", "sort_order": 0},
+    {"area_or_comment": "Raum 101", "sort_order": -1},
+    {"area_or_comment": "Raum 101", "sort_order": 10_000},
+])
+def test_area_row_create_validates_label_and_absolute_position(monkeypatch, payload):
+    response = api_client(monkeypatch, current_user(UserRole.ADMIN)).post(
+        "/api/sites/8/measurement-batches/12/area-rows",
+        json=payload,
+    )
+    assert response.status_code == 422
 
 
 @pytest.mark.parametrize("user", [current_user(UserRole.ADMIN), current_user(UserRole.PROJECT_MANAGER), current_user(UserRole.OFFICE, "sites"), current_user(UserRole.OFFICE, "calendar")])

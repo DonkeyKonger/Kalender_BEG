@@ -1666,6 +1666,13 @@ export const api = {
     });
   },
 
+  async createSiteMeasurementAreaRow(siteId: number, batchId: number, areaLabel: string, rowIndex: number): Promise<MeasurementAreaRow> {
+    return request(`/sites/${siteId}/measurement-batches/${batchId}/area-rows`, {
+      method: "POST",
+      body: JSON.stringify({ area_or_comment: areaLabel, sort_order: rowIndex }),
+    });
+  },
+
   async renameSiteMeasurementArea(siteId: number, batchId: number, previous: string, replacement: string): Promise<MobileMeasurementItem[]> {
     return request(`/sites/${siteId}/measurement-batches/${batchId}/area`, {
       method: "PATCH", body: JSON.stringify({ previous, replacement }),

@@ -34,6 +34,7 @@ from app.schemas.measurement import (
     MeasurementImportResponse,
     MeasurementItemRead,
     MeasurementItemUpdate,
+    MeasurementAreaRowRead,
     MeasurementWorkerOptionRead,
     MeasurementBatchManualStatusUpdate,
     MeasurementBatchInvoicedUpdate,
@@ -48,6 +49,7 @@ from app.schemas.measurement import (
     MobileMeasurementFreeItemCreate,
     MobileMeasurementItemRead,
     OfficeMeasurementBatchCreate,
+    OfficeMeasurementAreaRowCreate,
 )
 from app.schemas.photo import PhotoCaptionUpdate
 from app.schemas.person import PersonRead
@@ -1215,6 +1217,26 @@ def create_measurement_batch_free_item(
     db: Session = Depends(get_db),
 ) -> MobileMeasurementItemRead:
     return MeasurementService(db).create_site_free_item(
+        site_id=site_id,
+        batch_id=batch_id,
+        current_user=user,
+        payload=payload,
+    )
+
+
+@router.post(
+    "/{site_id}/measurement-batches/{batch_id}/area-rows",
+    response_model=MeasurementAreaRowRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_measurement_batch_area_row(
+    site_id: int,
+    batch_id: int,
+    payload: OfficeMeasurementAreaRowCreate,
+    user: User = Depends(CAN_WRITE),
+    db: Session = Depends(get_db),
+) -> MeasurementAreaRowRead:
+    return MeasurementService(db).create_site_area_row(
         site_id=site_id,
         batch_id=batch_id,
         current_user=user,

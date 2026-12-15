@@ -29,7 +29,7 @@ const result = { exports: {} };
 new Function("require", "module", "exports", compiled.outputFiles[0].text)(createRequire(import.meta.url), result, result.exports);
 const render = data => result.exports.render({ items: [item], positionSuggestions: [], freePositionOnly: false,
   canEditRows: true, reviewActionLoading: false, savingEntryId: null, onDraftSave: noop, onDraftReset: noop,
-  onRenameArea: noop, onCellCreate: noop, onFreeItemCreate: noop, onFreeItemUpdate: noop, onFreeItemDelete: noop, ...data });
+  onCreateArea: noop, onRenameArea: noop, onCellCreate: noop, onFreeItemCreate: noop, onFreeItemUpdate: noop, onFreeItemDelete: noop, ...data });
 
 test("review marks use stable table identities even with locked cells and never change editor heights", () => {
   for (const canEditRows of [true, false]) {
@@ -188,6 +188,38 @@ test("persisted empty locations are editable without duplicating locations with 
   assert.equal((html.match(/value="EG BTB"/g) ?? []).length, 1);
 });
 
+test("the first quantity, further columns and reopening preserve all saved row slots", () => {
+  const persistedAreas = ["Überschrift", "", "29.3.04", "29.3.05a"].flatMap((area_or_comment, sort_order) =>
+    area_or_comment ? [{ id: sort_order + 1, area_or_comment, sort_order }] : []
+  ).reverse();
+  const entry = { ...item.entries[0], area_or_comment: "29.3.04", quantity: 2 };
+  for (const items of [
+    [{ ...item, entries: [] }],
+    [{ ...item, entries: [entry] }],
+    [{ ...item, id: 2, entries: [{ ...entry, id: 8, area_or_comment: "29.3.05a" }] }, { ...item, entries: [entry] }],
+  ]) {
+    const html = render({ items, persistedAreas });
+    const rowKeys = [...html.matchAll(/data-review-row="area:([^"]+)"/g)].map(match => match[1]);
+    assert.deepEqual(rowKeys.slice(0, 4), ["überschrift", "placeholder-area-2", "29.3.04", "29.3.05a"]);
+    assert.equal(rowKeys.length, 12);
+    if (items.some(column => column.entries.includes(entry))) {
+      const roomRow = html.match(/data-review-row="area:29\.3\.04"[^>]*>([\s\S]*?)<\/tr>/)[1];
+      assert.match(roomRow, /aria-label="Menge 29.3.04 für 1.01"[^>]*value="2,00"/);
+    }
+  }
+});
+
+test("older quantity-only locations keep their order when a quantity is added to an earlier column", () => {
+  const room = (id, area_or_comment) => ({ ...item.entries[0], id, area_or_comment });
+  const first = room(10, "29.3.04");
+  const second = room(11, "29.3.05a");
+  for (const entries of [[], [room(13, "29.3.05a")]]) {
+    const items = [{ ...item, id: 2, entries }, { ...item, entries: [first, second] }];
+    const keys = [...render({ items }).matchAll(/data-review-row="area:([^"]+)"/g)].map(match => match[1]);
+    assert.deepEqual(keys.slice(0, 2), ["29.3.04", "29.3.05a"]);
+  }
+});
+
 test("a full measurement keeps an add-row control below all locations and above totals", () => {
   for (const count of [12, 13, 30]) {
     for (const freePositionOnly of [true, false]) {
@@ -220,6 +252,6 @@ test("equivalent imported units do not create corrections merely by focusing and
 
 test("the integration uses a single atomic area request and invalidates derived summaries", () => {
   assert.match(source, /api\.renameSiteMeasurementArea\(site.id, batch.id, previous, replacement\)/);
-  assert.match(source, /await onRenameArea\(area.label, nextLabel\)/);
+  assert.match(source, /await onRenameArea\(previous, nextLabel\)/);
   assert.match(source, /invalidateMeasurementContentSummary\(\)/);
 });
