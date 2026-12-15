@@ -42,7 +42,7 @@ def test_catalog_extracts_both_obo_weight_labels_without_price_data() -> None:
         {
             "article_number": "6047611",
             "description": "RKSM 610 FS",
-            "unit": "MTR",
+            "unit": "m",
             "weight_kg": "132.131",
             "weight_basis": "100",
             "search_text": frame.iloc[0]["Bezeichnung"].casefold(),
@@ -50,7 +50,7 @@ def test_catalog_extracts_both_obo_weight_labels_without_price_data() -> None:
         {
             "article_number": "1003038",
             "description": "604 3 G",
-            "unit": "STCK",
+            "unit": "st",
             "weight_kg": "0.052",
             "weight_basis": "100",
             "search_text": frame.iloc[1]["Bezeichnung"].casefold(),
@@ -98,6 +98,15 @@ def test_catalog_never_uses_price_basis_and_marks_missing_values() -> None:
     assert rows[1]["weight_basis"] is None
 
 
+@pytest.mark.parametrize(("raw", "label"), [
+    (" Stk. ", "st"), ("Stück", "st"), ("lfm", "m"), ("PR", "paar"),
+    ("vpe", "vpe"), ("KGM", "kg"), ("m²", "m²"), ("mA", "mA"),
+])
+def test_catalog_normalizes_known_unit_aliases_and_preserves_other_units(raw, label):
+    frame = pd.DataFrame([{"Artikelnummer": "1", "Einheit": raw}])
+    assert build_kilo_catalog(frame)[0].unit == label
+
+
 def test_catalog_omits_every_row_for_a_duplicate_article_identifier() -> None:
     frame = pd.DataFrame(
         [
@@ -111,6 +120,7 @@ def test_catalog_omits_every_row_for_a_duplicate_article_identifier() -> None:
     rows = build_kilo_catalog(frame)
 
     assert [row.article_number for row in rows] == ["20"]
+    assert rows[0].unit == "vpe"
 
 
 @pytest.mark.parametrize(
@@ -166,7 +176,7 @@ def test_service_catalog_reuses_datanorm_revision_and_cache_without_offers(
         {
             "article_number": "6047611",
             "description": "RKSM 610 FS",
-            "unit": "MTR",
+            "unit": "m",
             "weight_kg": "132.131",
             "weight_basis": "100",
             "search_text": "kabelrinne\nrksm 610 fs\nmagic\ngew.: 132,131 per 100",

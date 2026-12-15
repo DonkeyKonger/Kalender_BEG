@@ -13,6 +13,20 @@ import pandas as pd
 
 MISSING_TEXT = "-"
 
+_UNIT_LABELS = {
+    alias: label
+    for label, aliases in {
+        "st": ("st", "stk", "stck", "stück", "stueck", "stücke", "stuecke", "pce", "pcs", "piece"),
+        "m": ("m", "mtr", "meter", "lfm", "laufmeter"),
+        "paar": ("paar", "pa", "pr", "pair"),
+        "vpe": ("vpe", "verpackungseinheit"),
+        "kg": ("kg", "kgm", "kilogramm"),
+        "std": ("h", "std", "stunde", "stunden"),
+        "psch": ("psch", "pausch", "pauschal"),
+    }.items()
+    for alias in aliases
+}
+
 _WEIGHT_RE = re.compile(
     r"(?:^|\n)\s*(?:Gewicht|Gew\.)\s*:\s*"
     r"(?P<weight>\d+(?:[.,]\d+)?)\s*(?:kg\s*)?"
@@ -73,7 +87,7 @@ def build_kilo_catalog(frame: pd.DataFrame) -> tuple[KiloCatalogRow, ...]:
             KiloCatalogRow(
                 article_number=article_number,
                 description=_display_text(source.get("Kurzbezeichnung")),
-                unit=_display_text(source.get("Einheit")),
+                unit=_unit_label(source.get("Einheit")),
                 weight_kg=weight_kg,
                 weight_basis=weight_basis,
                 search_text=full_description.casefold(),
@@ -123,6 +137,11 @@ def _required_text(value: object) -> str | None:
 
 def _display_text(value: object) -> str:
     return _required_text(value) or MISSING_TEXT
+
+
+def _unit_label(value: object) -> str:
+    text = _display_text(value)
+    return _UNIT_LABELS.get(text.casefold().rstrip("."), text)
 
 
 def _missing(value: object) -> bool:

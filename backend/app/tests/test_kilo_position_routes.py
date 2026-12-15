@@ -1,6 +1,7 @@
 from io import BytesIO
 from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -17,6 +18,7 @@ from app.models import Base
 from app.models.enums import UserRole
 from app.models.site import Site
 from app.models.user import User
+from app.services.kilo_catalog import build_kilo_catalog
 from app.services.project_folder_service import ProjectFolderService
 from app.services.project_storage_service import ProjectStorageService
 from app.tests.test_project_storage_service import enabled_config
@@ -52,11 +54,11 @@ def setup(monkeypatch):
     storage = ProjectStorageService(graph_client=graph, config=enabled_config())
     catalog = {
         "revision": "revision-1", "casefold": {},
-        "rows": [
-            {"article_number": number, "description": "RKSM 620", "unit": "MTR",
-             "weight_kg": weight, "weight_basis": basis, "search_text": "kabelrinne"}
-            for number, weight, basis in [("111", "132.131", "100"), ("222", None, None)]
-        ],
+        "rows": [row.to_api() for row in build_kilo_catalog(pd.DataFrame([
+            {"Artikelnummer": "111", "Kurzbezeichnung": "RKSM 620", "Einheit": "MTR",
+             "Bezeichnung": "Kabelrinne\nGewicht: 132,131 per 100"},
+            {"Artikelnummer": "222", "Kurzbezeichnung": "Klemme", "Einheit": "PAAR"},
+        ]))],
     }
     catalog_checks = []
 
@@ -97,7 +99,9 @@ def setup(monkeypatch):
 
 
 def test_create_pdf_from_canonical_values_in_direct_folder(setup):
-    assert setup.client.get(setup.url + "/catalog").json() == setup.catalog
+    catalog = setup.client.get(setup.url + "/catalog").json()
+    assert catalog == setup.catalog
+    assert [row["unit"] for row in catalog["rows"]] == ["m", "paar"]
     assert setup.client.get(setup.url + "/catalog?refresh=true").json() == setup.catalog
     response = setup.client.post(setup.url, json=setup.payload)
     assert setup.catalog_checks == [False, True, True]
@@ -108,6 +112,7 @@ def test_create_pdf_from_canonical_values_in_direct_folder(setup):
     assert mime == "application/pdf"
     reader = PdfReader(BytesIO(data))
     text = reader.pages[0].extract_text()
+    assert {"10 m", "10 paar"} <= set(text.splitlines())
     assert text.split().count("13,21") == 2  # Position und Summe
     for value in ["Beispiel", "A / 1", "111", "222", "RKSM 620", "14.12.2026"]:
         assert value in text
