@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { bufferedArea, clearDetail, covers, rasterScale, visibleArea, watchPdfDetail } from "../src/components/projectPdf/pdfDetail.ts";
+import { isPdfZoomWheel } from "../src/components/projectPdf/zoom.ts";
 
 const [componentSource, styles, viewerSource, viewerStyles] = await Promise.all([
   readFile(new URL("../src/components/projectPdf/PdfPages.tsx", import.meta.url), "utf8"),
@@ -177,9 +178,26 @@ test("live text selection uses the active marker and the same opacity as the sav
   assert.match(viewerStyles, /\.pp-marks \[data-kind=highlight\]\s*\{\s*opacity: var\(--pp-marker-opacity\)/);
 });
 
+test("Option + vertical scrolling zooms PDFs on macOS only, preserving normal scrolling and Ctrl/Command", () => {
+  const mac = { platform: "MacIntel", maxTouchPoints: 0 };
+  const wheel = { deltaY: 3, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false };
+  const ipad = { ...mac, maxTouchPoints: 5 };
+  const windows = { platform: "Win32", maxTouchPoints: 0 };
+  const linux = { platform: "Linux x86_64", maxTouchPoints: 0 };
+  for (const device of [mac, ipad, windows, linux]) {
+    assert.equal(isPdfZoomWheel(wheel, device), false);
+    assert.equal(isPdfZoomWheel({ ...wheel, ctrlKey: true }, device), true);
+    assert.equal(isPdfZoomWheel({ ...wheel, metaKey: true }, device), true);
+    for (const deltaY of [-0.5, 120]) {
+      assert.equal(isPdfZoomWheel({ ...wheel, altKey: true, deltaY }, device), device === mac);
+    }
+  }
+  assert.equal(isPdfZoomWheel({ ...wheel, altKey: true, deltaY: 0 }, mac), false);
+  assert.equal(isPdfZoomWheel({ ...wheel, altKey: true, shiftKey: true }, mac), false);
+});
+
 test("hand panning and modified-wheel zoom remain explicit viewer interactions", () => {
-  assert.match(componentSource, /if \(!event\.ctrlKey && !event\.metaKey\) return;/);
-  assert.match(componentSource, /event\.preventDefault\(\)/);
+  assert.match(componentSource, /if \(!isPdfZoomWheel\(event\)\) return;\s*event\.preventDefault\(\)/);
   assert.match(componentSource, /onZoomRef\.current/);
   assert.match(componentSource, /setPointerCapture\(event\.pointerId\)/);
   assert.match(componentSource, /scrollLeft = drag\.left/);

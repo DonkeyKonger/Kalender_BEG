@@ -24,6 +24,16 @@ export function writePdfZoom(userId: number, zoom: PdfZoom) {
   }
 }
 
+export function isPdfZoomWheel(
+  event: Pick<WheelEvent, "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "deltaY">,
+  device: Pick<Navigator, "platform" | "maxTouchPoints"> = navigator,
+) {
+  if (event.ctrlKey || event.metaKey) return true;
+  if (!event.altKey || event.shiftKey || !event.deltaY) return false;
+  // Option is reported as Alt. iPadOS in desktop mode also reports MacIntel.
+  return device.platform.startsWith("Mac") && device.maxTouchPoints < 2;
+}
+
 type ZoomKey = Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "isComposing">;
 
 export function pdfZoomShortcut(event: ZoomKey, scale: number): number | undefined {

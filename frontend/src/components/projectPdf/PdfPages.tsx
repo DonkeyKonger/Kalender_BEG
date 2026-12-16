@@ -19,7 +19,7 @@ import type { PDFPageProxy } from "pdfjs-dist";
 import type { LoadedPdf, PdfAttachment } from "./pdfAttachments";
 import { OcrTextLayer } from "./OcrTextLayer";
 import { ocrKey, type OcrPage, type OcrTarget } from "./ocrLayout";
-import { MIN_ZOOM, MAX_ZOOM, type PdfZoom } from "./zoom";
+import { isPdfZoomWheel, MIN_ZOOM, MAX_ZOOM, type PdfZoom } from "./zoom";
 import { clearDetail, rasterScale, watchPdfDetail } from "./pdfDetail";
 import { loadCompatiblePdfJs } from "../../lib/pdfJsCompatibility";
 
@@ -630,7 +630,7 @@ export function PdfPages({
 
   const handleWheel = useCallback(
     (event: WheelEvent) => {
-      if (!event.ctrlKey && !event.metaKey) return;
+      if (!isPdfZoomWheel(event)) return;
       event.preventDefault();
       const viewport = viewportRef.current;
       if (!viewport) return;
