@@ -1,20 +1,21 @@
 import { useRef, useState, type PointerEvent } from "react";
 import { clamp, type Measurement } from "./annotations";
-import { measureEnd, measureLayout, measurementColor, scaleLabel } from "./measurement";
+import { measureEnd, measureFactor, measureLayout, measurementColor, scaleLabel } from "./measurement";
 
 type Surface = { width: number; height: number; scale: number };
 
 export function MeasurementMark({ value, width, height, scale }: Surface & { value: Measurement }) {
-  // Keep the result legible on a zoomed-out plan. The PDF stays at 11 pt.
-  const factor = Math.max(1, 14 / (11 * scale));
+  const factor = measureFactor(scale);
   const { line, label, x, y, boxWidth } = measureLayout(value, width, height, factor);
   return <>
     <title>{label} · {scaleLabel(value.ratio)}</title>
     <path d={line} fill="none" stroke="transparent" strokeWidth={10} vectorEffect="non-scaling-stroke" />
     <path d={line} fill="none" stroke={value.color} strokeWidth={1.1 * factor} strokeLinecap="round" />
-    <rect x={x - boxWidth / 2} y={y - 8 * factor} width={boxWidth} height={16 * factor} fill="#fff" />
-    <text x={x} y={y + 4 * factor} textAnchor="middle" fill={value.color}
-      style={{ font: `bold ${11 * factor}px Arial, sans-serif` }}>{label}</text>
+    <g className="pp-measure-label">
+      <rect x={x - boxWidth / 2} y={y - 8 * factor} width={boxWidth} height={16 * factor} fill="#fff" />
+      <text x={x} y={y + 4 * factor} textAnchor="middle" fill={value.color}
+        style={{ font: `bold ${11 * factor}px Arial, sans-serif` }}>{label}</text>
+    </g>
   </>;
 }
 
@@ -46,7 +47,7 @@ export function MeasurementInput({ width, height, scale, page, ratio, onFinish }
     setLine(null);
     onFinish(value);
   }
-  return <svg className="pp-measure-input" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none"
+  return <svg className="pp-measure-input" data-drawing={!!line} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none"
     aria-label="Messstrecke" onPointerDown={event => {
       if (event.button !== 0 || pointer.current !== null) return;
       event.preventDefault();

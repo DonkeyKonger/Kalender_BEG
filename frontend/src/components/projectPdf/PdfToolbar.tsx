@@ -193,8 +193,8 @@ export function PdfToolbar(p: Props) {
           </button>}
         <div className="pp-spacer" />
         <div className="pp-options">
-          {tool === "measure" && <span className="pp-measure-hint">Strecke ziehen · ⇧ für waagerecht oder senkrecht</span>}
-          {p.selectedRatio && <span className="pp-measure-hint">Maßstab {scaleLabel(p.selectedRatio)}</span>}
+          {tool === "measure" && !p.selectedRatio && <span className="pp-measure-hint">Strecke ziehen · ⇧ für waagerecht oder senkrecht</span>}
+          {p.selectedRatio && <span className="pp-measure-hint">Maßstab {scaleLabel(p.selectedRatio)} · Zahl oder Endpunkte ziehen</span>}
           {mode === "highlight" && markers.map(([name, color]) =>
             <button type="button" key={name} title={name} aria-label={"Markierfarbe " + name} aria-pressed={prefs.marker === color}
               onClick={() => onStyle({ marker: color })}><span className="pp-dot" style={{ backgroundColor: color }} /></button>)}

@@ -3,7 +3,11 @@ export type Point = { x: number; y: number };
 export type Box = Point & { width: number; height: number };
 type Base = { page: number; color: string };
 export type Mark = Base & { kind: "highlight"; rects: Box[] };
-export type Measurement = Base & { kind: "measure"; ratio: number; points: Point[] };
+export type Measurement = Base & {
+  kind: "measure"; ratio: number; points: Point[];
+  // Signed distance from the line midpoint in PDF points. Omitted for automatic placement.
+  labelOffsetY?: number;
+};
 export type Shape = Base & {
   kind: "pen" | "line" | "arrow" | "rectangle" | "ellipse";
   points: Point[];

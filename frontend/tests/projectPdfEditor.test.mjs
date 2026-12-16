@@ -273,6 +273,69 @@ test("Shift locks a distance to the dominant axis and short labels stay inside t
   assert.ok(!layout.line.includes("NaN"));
 });
 
+test("moving a label starts at its displayed height, respects page edges and never changes the line", () => {
+  const short = { kind: "measure", ratio: 50, points: [{ x: 70, y: 80 }, { x: 80, y: 80 }] };
+  for (const scale of [0.8, 2, 4]) {
+    const layout = v => measurement.measureLayout(v, 200, 300, measurement.measureFactor(scale));
+    const move = (v, dy) => measurement.moveMeasureLabel(v, dy, 200, 300, scale);
+    const original = layout(short);
+    const above = move(short, -10);
+    assert.deepEqual(layout(above), { ...original, y: original.y - 10 });
+    assert.strictEqual(above.points, short.points);
+    const below = move(above, 50);
+    assert.deepEqual(layout(below), { ...original, y: original.y + 40 });
+    assert.equal(layout({ ...below, labelOffsetY: 0 }).y, 80);
+    const margin = 1 + 8 * measurement.measureFactor(scale);
+    assert.ok(Math.abs(layout(move(short, -1000)).y - margin) < 1e-8);
+    assert.equal(layout(move(short, 1000)).y, 300 - margin);
+  }
+});
+
+test("the ruler and pointer both move only the label vertically and adjust both endpoints independently", () => {
+  const value = { page: 1, kind: "measure", ratio: 50, color: "#07834d",
+    points: [{ x: 50, y: 100 }, { x: 250, y: 100 }] };
+  for (const tool of ["select", "measure"]) {
+    const changes = [], selections = [];
+    const props = { tool, measureRatio: 50, selected: -1, entries: [{ index: 0, value }],
+      onSelect: index => selections.push(index), onChange: (item, index) => changes.push([item, index]) };
+    const [root] = layerElements(props);
+    const bind = node => { node.props.ref.current = {
+      getBoundingClientRect: () => ({ left: 0, top: 0 }), setPointerCapture() {},
+    }; };
+    bind(root);
+    const pointer = (x, y, label = false) => ({
+      button: 0, pointerId: 7, clientX: x * 2, clientY: y * 2, preventDefault() {}, stopPropagation() {},
+      target: { closest: s => s === "[data-annotation]" ? { dataset: { annotation: "0" } } : s === ".pp-measure-label" && label },
+    });
+    root.props.onPointerDown(pointer(152, 103, true));
+    root.props.onPointerMove(pointer(185, 87));
+    assert.equal(changes.length, 0);
+    root.props.onPointerUp(pointer(180, 73));
+    assert.deepEqual(selections, [0]);
+    const moved = { ...value, labelOffsetY: -30 };
+    assert.deepEqual(changes, [[moved, 0]]);
+    root.props.onPointerDown(pointer(52, 100));
+    root.props.onPointerUp(pointer(52, 100));
+    assert.equal(changes.length, 1, "clicking a tick must not change the measurement");
+    const selected = layerElements({ ...props, selected: 0, entries: [{ index: 0, value: moved }] });
+    bind(selected[0]);
+    const handles = selected.filter(node => node.type === "circle");
+    assert.equal(handles.length, 2);
+    for (const [i, handle] of handles.entries()) {
+      const { x, y } = value.points[i];
+      handle.props.onPointerDown(pointer(x + 1, y + 1));
+      selected[0].props.onPointerUp({ ...pointer(x + 21, y + 4), shiftKey: true });
+      const adjusted = changes.at(-1)[0];
+      assert.deepEqual(adjusted.points[i], { x: x + 20, y });
+      assert.deepEqual(adjusted.points[1 - i], value.points[1 - i]);
+      assert.equal(adjusted.labelOffsetY, -30);
+      assert.equal(measurement.measureLayout(adjusted, 400, 600).label, i === 0 ? "3,2 m" : "3,9 m");
+    }
+    assert.equal(changes.length, 3);
+    assert.ok(!layerElements({ ...props, selected: 0, thumbnail: true }).some(node => node.type === "circle"));
+  }
+});
+
 test("clicking any active PDF tool returns to the pointer, including the drawing button and menu", () => {
   const tools = {
     select: "Auswählen", hand: "Verschieben", highlight: "Markieren", text: "Text", erase: "Anmerkung entfernen",

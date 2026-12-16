@@ -548,7 +548,10 @@ def _normalize_annotation(value: Any, page_count: int) -> dict:
         }
 
     if kind == "measure":
-        _only_keys(value, {"page", "kind", "color", "ratio", "points"})
+        _only_keys(
+            value,
+            {"page", "kind", "color", "ratio", "points", "labelOffsetY"},
+        )
         ratio = _number(value.get("ratio"), "Maßstab")
         if not _MEASURE_MIN_RATIO <= ratio <= _MEASURE_MAX_RATIO:
             raise _invalid("Der Maßstab muss zwischen 1:0,001 und 1:1000000 liegen.")
@@ -558,13 +561,19 @@ def _normalize_annotation(value: Any, page_count: int) -> dict:
         normalized_points = [_point(item, "Messpunkt") for item in points]
         if normalized_points[0] == normalized_points[1]:
             raise _invalid("Die Messpunkte müssen verschieden sein.")
-        return {
+        normalized = {
             "page": page,
             "kind": kind,
             "color": color,
             "ratio": ratio,
             "points": normalized_points,
         }
+        if "labelOffsetY" in value:
+            normalized["labelOffsetY"] = _number(
+                value["labelOffsetY"],
+                "Beschriftungsabstand",
+            )
+        return normalized
 
     if kind in _GEOMETRY_KINDS:
         _only_keys(value, {"page", "kind", "color", "strokeWidth", "points"})
@@ -942,12 +951,12 @@ def _measure_layout(annotation: dict, geometry: _PageGeometry) -> _MeasureLayout
         raise _invalid("Die Beschriftung der Längenmessung passt nicht auf die PDF-Seite.")
 
     center_x = (first.x + second.x) / 2
-    center_y = (first.y + second.y) / 2
+    center_y = (first.y + second.y) / 2 + annotation.get("labelOffsetY", 0)
     if length < box_width + 14:
         if abs(dy) > abs(dx):
             offset = box_width / 2 + 7
             center_x += -offset if center_x + box_width + 8 > geometry.viewport_width else offset
-        else:
+        elif "labelOffsetY" not in annotation:
             center_y += 14 if center_y < 22 else -14
 
     center_x = _clamp_box_center(

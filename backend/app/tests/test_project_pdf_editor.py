@@ -399,6 +399,32 @@ def test_measurement_roundtrip_computes_label_without_accepting_one_from_client(
     assert "label" not in str(stamp["/BEGData"])
     _, restored = split_pdf(rendered)
     assert restored == [annotation]
+    assert "labelOffsetY" not in restored[0]
+
+
+def test_measurement_label_offset_roundtrips_and_fixed_export_keeps_measure_and_stroke():
+    annotation = {**_measure(), "labelOffsetY": 24}
+    reader = PdfReader(BytesIO(_base_pdf()))
+    geometry = project_pdf_editor._page_geometry(reader.pages[0])
+    original_layout = project_pdf_editor._measure_layout(_measure(), geometry)
+    shifted_layout = project_pdf_editor._measure_layout(annotation, geometry)
+
+    assert shifted_layout.label == original_layout.label == "6,3 m"
+    assert shifted_layout.text_width == original_layout.text_width
+    assert shifted_layout.ticks == original_layout.ticks
+    assert shifted_layout.box[0] == original_layout.box[0]
+    assert shifted_layout.box[1] + shifted_layout.box[3] / 2 == pytest.approx(84)
+
+    rendered = render_pdf(_base_pdf(), [annotation], flatten=False)
+    stamp = PdfReader(BytesIO(rendered)).pages[0]["/Annots"][0].get_object()
+    assert b"1.1 w" in stamp["/AP"]["/N"].get_object().get_data()
+    _, restored = split_pdf(rendered)
+    assert restored == [annotation]
+
+    fixed = render_pdf(rendered, [annotation], flatten=True)
+    page = PdfReader(BytesIO(fixed)).pages[0]
+    assert (page.extract_text() or "").count("6,3 m") == 1
+    assert page.get("/Annots") is None
 
 
 def test_fixed_measurement_contains_server_generated_label_as_page_content():
@@ -416,6 +442,20 @@ def test_measurement_ratio_is_strictly_validated(ratio):
         render_pdf(_base_pdf(), [_measure(ratio=ratio)], flatten=False)
     assert raised.value.status_code == 422
     assert "Maßstab" in str(raised.value.detail)
+
+
+@pytest.mark.parametrize(
+    "offset",
+    [False, None, "12", float("inf"), float("-inf"), float("nan")],
+)
+def test_measurement_label_offset_is_strictly_validated(offset):
+    annotation = {**_measure(), "labelOffsetY": offset}
+
+    with pytest.raises(HTTPException) as raised:
+        render_pdf(_base_pdf(), [annotation], flatten=False)
+
+    assert raised.value.status_code == 422
+    assert "Beschriftungsabstand" in str(raised.value.detail)
 
 
 @pytest.mark.parametrize(
@@ -462,6 +502,10 @@ def test_measurement_layout_uses_exact_width_ticks_and_short_line_offsets():
     }
     assert project_pdf_editor._measure_layout(short_top, geometry).box[1] + 8 == 24
     assert project_pdf_editor._measure_layout(short_middle, geometry).box[1] + 8 == 36
+    short_zero_offset = {**short_middle, "labelOffsetY": 0}
+    short_positive_offset = {**short_middle, "labelOffsetY": 12}
+    assert project_pdf_editor._measure_layout(short_zero_offset, geometry).box[1] + 8 == 50
+    assert project_pdf_editor._measure_layout(short_positive_offset, geometry).box[1] + 8 == 62
 
     vertical_right = {
         **short_top,
@@ -479,6 +523,16 @@ def test_measurement_layout_uses_exact_width_ticks_and_short_line_offsets():
     assert left_layout.box[0] + left_width / 2 == pytest.approx(270 - left_width / 2 - 7)
     assert right_layout.box[0] >= 1
     assert left_layout.box[0] + left_width <= geometry.viewport_width - 1
+
+    vertical_offset = {**vertical_right, "labelOffsetY": 20}
+    vertical_offset_layout = project_pdf_editor._measure_layout(vertical_offset, geometry)
+    assert vertical_offset_layout.box[0] == pytest.approx(right_layout.box[0])
+    assert vertical_offset_layout.box[1] + 8 == pytest.approx(75)
+
+    below_page = {**short_middle, "labelOffsetY": 10_000}
+    above_page = {**short_middle, "labelOffsetY": -10_000}
+    assert project_pdf_editor._measure_layout(below_page, geometry).box[1] + 8 == 391
+    assert project_pdf_editor._measure_layout(above_page, geometry).box[1] + 8 == 9
 
 
 @pytest.mark.parametrize(

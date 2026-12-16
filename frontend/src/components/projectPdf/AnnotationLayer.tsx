@@ -6,7 +6,7 @@ import {
 } from "./annotations";
 import type { Draft } from "./editor";
 import { MeasurementInput, MeasurementMark } from "./MeasurementLayer";
-import { measureEnd } from "./measurement";
+import { measureEnd, moveMeasureLabel } from "./measurement";
 
 export type Entry = { index: number; value: Annotation };
 type Props = {
@@ -19,7 +19,7 @@ type Props = {
 };
 type Gesture = {
   id: number; start: Point; index: number; original: Annotation;
-  action: "draw" | "move" | "resize" | "tip" | "first" | "last";
+  action: "draw" | "move" | "resize" | "tip" | "first" | "last" | "label";
 };
 
 function Drawing({ shape }: { shape: Shape }) {
@@ -84,7 +84,7 @@ export function AnnotationLayer(props: Props) {
   }
 
   function begin(event: PointerEvent) {
-    if (event.button !== 0 || thumbnail || tool === "hand" || tool === "highlight" || tool === "measure") return;
+    if (event.button !== 0 || thumbnail || tool === "hand" || tool === "highlight") return;
     if ((event.target as Element).closest("textarea,button")) return;
     // Keep the focus React gives the new textarea. The browser's default
     // pointer action would otherwise move it back to the dialog after mount.
@@ -101,9 +101,23 @@ export function AnnotationLayer(props: Props) {
       onDraft({ value, index, width, height });
       return;
     }
-    if (tool === "select") {
+    if (tool === "select" || tool === "measure") {
+      if (tool === "measure" && !value && selected < 0) return;
       props.onSelect(index);
-      if (value && !isNote(value)) start(event, value, index, "move");
+      if (value?.kind === "measure") {
+        if ((event.target as Element).closest(".pp-measure-label")) {
+          start(event, value, index, "label");
+          return;
+        }
+        // The end ticks can be grabbed directly, before the handles appear.
+        const point = mouse(event);
+        const [first, last] = value.points.map(p => Math.hypot(p.x - point.x, p.y - point.y));
+        if (Math.min(first, last) <= 4 + 5 / scale) {
+          start(event, value, index, first <= last ? "first" : "last");
+          return;
+        }
+      }
+      if (tool === "select" && value && !isNote(value)) start(event, value, index, "move");
       return;
     }
     const a = mouse(event);
@@ -121,13 +135,18 @@ export function AnnotationLayer(props: Props) {
     if (!g || g.id !== event.pointerId) return;
     const { start: a, original: item, index, action } = g;
     const b = mouse(event), dx = b.x - a.x, dy = b.y - a.y;
-    const distance = Math.hypot(dx, dy);
+    const distance = action === "label" ? Math.abs(dy) : Math.hypot(dx, dy);
     let next: Annotation = item;
     if (action === "move") next = move(item, dx, dy, width, height);
-    else if (item.kind === "measure") {
+    else if (item.kind === "measure" && action === "label") {
+      next = moveMeasureLabel(item, dy, width, height, scale);
+    } else if (item.kind === "measure") {
       const first = action === "first";
       const fixed = item.points[first ? 1 : 0];
-      const end = measureEnd(fixed, b, event.shiftKey);
+      const handle = item.points[first ? 0 : 1];
+      const end = measureEnd(fixed, {
+        x: clamp(handle.x + dx, 0, width), y: clamp(handle.y + dy, 0, height),
+      }, event.shiftKey);
       next = { ...item, points: first ? [end, fixed] : [fixed, end] };
     } else if (isNote(item)) {
       if (action === "resize") next = { ...item, box: { ...item.box,
@@ -148,7 +167,8 @@ export function AnnotationLayer(props: Props) {
     if (!final) { setPreview({ value: next, index }); return; }
     gesture.current = null;
     setPreview(null);
-    if (next.kind === "measure") {
+    if (action === "label" && next === item) return;
+    if (next.kind === "measure" && (action === "first" || action === "last")) {
       const [p, q] = next.points;
       if (Math.hypot(q.x - p.x, q.y - p.y) * scale < 1) return;
     }
@@ -162,9 +182,9 @@ export function AnnotationLayer(props: Props) {
 
   const editing = writing && preview && isNote(preview.value) ? preview.value : writing?.value;
   const display = preview || (writing ? { index: writing.index, value: writing.value } : null);
-  const focused = !thumbnail && !writing && tool === "select" && !preview
-    ? entries.find(a => a.index === selected)?.value : null;
   const shown = display ? [...entries.filter(a => a.index !== display.index), display] : entries;
+  const focused = !thumbnail && !draft && selected >= 0 && (tool === "select" || tool === "measure")
+    ? shown.find(a => a.index === selected)?.value : null;
   const canMoveNotes = !thumbnail && !draft && (tool === "select" || tool === "text" || tool === "callout");
   // Only the stroke catches a drag. Keep the centre available for text selection even at low zoom.
   const noteEdge = (note: Note, index: number) => (
@@ -206,7 +226,7 @@ export function AnnotationLayer(props: Props) {
         r={5 / scale} pointerEvents="all" fill="white" stroke="#1564b9" strokeWidth={1.5 / scale}
         cursor="crosshair" onPointerDown={event => {
           if (event.button === 0) start(event, focused, selected, i === 0 ? "first" : "last");
-        }} />) : focused && <rect {...enclosingBox(focused)} fill="none" stroke="#1564b9" strokeDasharray="4 3"
+        }}><title>{i === 0 ? "Startpunkt verschieben" : "Endpunkt verschieben"}</title></circle>) : focused && !preview && <rect {...enclosingBox(focused)} fill="none" stroke="#1564b9" strokeDasharray="4 3"
         strokeWidth={1.5} vectorEffect="non-scaling-stroke" pointerEvents="none" />}
     </svg>
     {!thumbnail && tool === "measure" && props.measureRatio !== null &&
