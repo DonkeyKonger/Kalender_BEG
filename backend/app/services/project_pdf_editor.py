@@ -28,6 +28,11 @@ _FORMAT_VERSION = 1
 _MARKER = b"/BEGProducer"
 _COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
 _GEOMETRY_KINDS = {"line", "arrow", "rectangle", "ellipse", "pen"}
+_MEASURE_MIN_RATIO = 0.001
+_MEASURE_MAX_RATIO = 1_000_000
+_MEASURE_FONT_SIZE = 11.0
+_MEASURE_BOX_HEIGHT = 16.0
+_MEASURE_HORIZONTAL_PADDING = 3.0
 _FONT_NAMES = {
     (False, False): "Helvetica",
     (True, False): "Helvetica-Bold",
@@ -81,6 +86,14 @@ class _Resources:
         if italic:
             return self.italic
         return self.regular
+
+
+@dataclass(frozen=True)
+class _MeasureLayout:
+    label: str
+    text_width: float
+    box: tuple[float, float, float, float]
+    ticks: tuple[tuple[_Point, _Point], tuple[_Point, _Point]]
 
 
 def split_pdf(data: bytes) -> tuple[bytes, list[dict]]:
@@ -534,6 +547,25 @@ def _normalize_annotation(value: Any, page_count: int) -> dict:
             "rects": [_rect(item, "Marker-Rechteck") for item in rects],
         }
 
+    if kind == "measure":
+        _only_keys(value, {"page", "kind", "color", "ratio", "points"})
+        ratio = _number(value.get("ratio"), "Maßstab")
+        if not _MEASURE_MIN_RATIO <= ratio <= _MEASURE_MAX_RATIO:
+            raise _invalid("Der Maßstab muss zwischen 1:0,001 und 1:1000000 liegen.")
+        points = value.get("points")
+        if not isinstance(points, list) or len(points) != 2:
+            raise _invalid("Eine Längenmessung benötigt genau zwei Punkte.")
+        normalized_points = [_point(item, "Messpunkt") for item in points]
+        if normalized_points[0] == normalized_points[1]:
+            raise _invalid("Die Messpunkte müssen verschieden sein.")
+        return {
+            "page": page,
+            "kind": kind,
+            "color": color,
+            "ratio": ratio,
+            "points": normalized_points,
+        }
+
     if kind in _GEOMETRY_KINDS:
         _only_keys(value, {"page", "kind", "color", "strokeWidth", "points"})
         width = _positive_number(value.get("strokeWidth"), "Linienstärke")
@@ -783,6 +815,10 @@ def _draw_annotation(
             bounds.extend(corners)
             commands.extend(_closed_path(corners, geometry))
             commands.append("f")
+    elif kind == "measure":
+        measure_commands, measure_bounds = _measure_commands(annotation, geometry, resources, color)
+        commands.extend(measure_commands)
+        bounds.extend(measure_bounds)
     elif kind in _GEOMETRY_KINDS:
         width = annotation["strokeWidth"]
         points = [_Point(point["x"], point["y"]) for point in annotation["points"]]
@@ -837,6 +873,118 @@ def _draw_annotation(
     if not bounds:
         bounds = [_Point(0, 0), _Point(1, 1)]
     return "\n".join(commands).encode("ascii"), _bounds(bounds, margin)
+
+
+def _measure_commands(
+    annotation: dict,
+    geometry: _PageGeometry,
+    resources: _Resources,
+    color: str,
+) -> tuple[list[str], list[_Point]]:
+    first = _Point(annotation["points"][0]["x"], annotation["points"][0]["y"])
+    second = _Point(annotation["points"][1]["x"], annotation["points"][1]["y"])
+    layout = _measure_layout(annotation, geometry)
+    left, top, width, height = layout.box
+    box_corners = _rect_corners({"x": left, "y": top, "width": width, "height": height})
+    origin = geometry.point(left + _MEASURE_HORIZONTAL_PADDING, top + height / 2 + 4)
+    encoded = layout.label.encode("ascii")
+    commands = [
+        f"{color} RG",
+        f"{_fmt(1.1 / geometry.user_unit)} w",
+        "1 J",
+        "1 j",
+        *_open_path([first, second], geometry),
+    ]
+    for tick in layout.ticks:
+        commands.extend(_open_path(tick, geometry))
+    commands.extend(
+        [
+            "S",
+            "1 1 1 rg",
+            *_closed_path(box_corners, geometry),
+            "f",
+            f"{color} rg",
+            "BT",
+            f"/{resources.bold[1:]} {_fmt(_MEASURE_FONT_SIZE)} Tf",
+            (
+                f"{_fmt(geometry.ia)} {_fmt(geometry.ib)} "
+                f"{_fmt(-geometry.ic)} {_fmt(-geometry.id)} "
+                f"{_fmt(origin.x)} {_fmt(origin.y)} Tm"
+            ),
+            f"<{encoded.hex().upper()}> Tj",
+            "ET",
+        ]
+    )
+    bounds = [first, second, *box_corners]
+    for tick in layout.ticks:
+        bounds.extend(tick)
+    return commands, bounds
+
+
+def _measure_layout(annotation: dict, geometry: _PageGeometry) -> _MeasureLayout:
+    first = _Point(annotation["points"][0]["x"], annotation["points"][0]["y"])
+    second = _Point(annotation["points"][1]["x"], annotation["points"][1]["y"])
+    dx, dy = second.x - first.x, second.y - first.y
+    length = math.hypot(dx, dy)
+    decimeters_value = length * 25.4 * annotation["ratio"] / 7200
+    if not math.isfinite(length) or not math.isfinite(decimeters_value):
+        raise _invalid("Die Längenmessung ist zu groß.")
+    decimeters = math.floor(decimeters_value + 0.5)
+    meters, remainder = divmod(decimeters, 10)
+    label = f"{meters},{remainder} m"
+    digits = sum(char.isdigit() for char in label)
+    text_width = _MEASURE_FONT_SIZE * (0.556 * digits + 0.278 * 2 + 0.889)
+    box_width = text_width + 2 * _MEASURE_HORIZONTAL_PADDING
+    if (
+        box_width + 2 > geometry.viewport_width
+        or _MEASURE_BOX_HEIGHT + 2 > geometry.viewport_height
+    ):
+        raise _invalid("Die Beschriftung der Längenmessung passt nicht auf die PDF-Seite.")
+
+    center_x = (first.x + second.x) / 2
+    center_y = (first.y + second.y) / 2
+    if length < box_width + 14:
+        if abs(dy) > abs(dx):
+            offset = box_width / 2 + 7
+            center_x += -offset if center_x + box_width + 8 > geometry.viewport_width else offset
+        else:
+            center_y += 14 if center_y < 22 else -14
+
+    center_x = _clamp_box_center(
+        center_x,
+        box_width / 2 + 1,
+        geometry.viewport_width - box_width / 2 - 1,
+    )
+    center_y = _clamp_box_center(
+        center_y,
+        _MEASURE_BOX_HEIGHT / 2 + 1,
+        geometry.viewport_height - _MEASURE_BOX_HEIGHT / 2 - 1,
+    )
+    box = (
+        center_x - box_width / 2,
+        center_y - _MEASURE_BOX_HEIGHT / 2,
+        box_width,
+        _MEASURE_BOX_HEIGHT,
+    )
+
+    perpendicular_x, perpendicular_y = -dy / length * 4, dx / length * 4
+    ticks = (
+        (
+            _Point(first.x - perpendicular_x, first.y - perpendicular_y),
+            _Point(first.x + perpendicular_x, first.y + perpendicular_y),
+        ),
+        (
+            _Point(second.x - perpendicular_x, second.y - perpendicular_y),
+            _Point(second.x + perpendicular_x, second.y + perpendicular_y),
+        ),
+    )
+    return _MeasureLayout(label, text_width, box, ticks)
+
+
+def _clamp_box_center(value: float, lower: float, upper: float) -> float:
+    if lower > upper:
+        return (lower + upper) / 2
+    return min(max(value, lower), upper)
 
 
 def _text_commands(

@@ -57,6 +57,18 @@ def _line(*, page: int = 1, color: str = "#d10f20") -> dict:
     }
 
 
+def _measure(*, page: int = 1, ratio: float = 100) -> dict:
+    # 178.582677... viewport points at 1:100 are exactly 63 decimeters.
+    length = 6300 * 72 / (25.4 * 100)
+    return {
+        "page": page,
+        "kind": "measure",
+        "color": "#07834d",
+        "ratio": ratio,
+        "points": [{"x": 20, "y": 60}, {"x": 20 + length, "y": 60}],
+    }
+
+
 def _text() -> dict:
     return {
         "page": 1,
@@ -373,6 +385,171 @@ def test_invalid_annotation_contract_uses_german_http_error():
     assert "Linienstärke" in str(raised.value.detail)
 
 
+def test_measurement_roundtrip_computes_label_without_accepting_one_from_client():
+    annotation = _measure()
+
+    rendered = render_pdf(_base_pdf(), [annotation], flatten=False)
+    reader = PdfReader(BytesIO(rendered))
+    stamp = reader.pages[0]["/Annots"][0].get_object()
+    appearance = stamp["/AP"]["/N"].get_object().get_data()
+
+    assert b"1.1 w" in appearance
+    assert b"/BEGF1 11 Tf" in appearance
+    assert b"<362C33206D> Tj" in appearance  # "6,3 m"
+    assert "label" not in str(stamp["/BEGData"])
+    _, restored = split_pdf(rendered)
+    assert restored == [annotation]
+
+
+def test_fixed_measurement_contains_server_generated_label_as_page_content():
+    fixed = render_pdf(_base_pdf(), [_measure()], flatten=True)
+    page = PdfReader(BytesIO(fixed)).pages[0]
+
+    assert "6,3 m" in (page.extract_text() or "")
+    assert page.get("/Annots") is None
+    assert b"/BEGProducer" not in fixed
+
+
+@pytest.mark.parametrize("ratio", [False, 0, 0.0009, 1_000_000.1, float("inf"), float("nan")])
+def test_measurement_ratio_is_strictly_validated(ratio):
+    with pytest.raises(HTTPException) as raised:
+        render_pdf(_base_pdf(), [_measure(ratio=ratio)], flatten=False)
+    assert raised.value.status_code == 422
+    assert "Maßstab" in str(raised.value.detail)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"points": [{"x": 10, "y": 10}]},
+        {"points": [{"x": 10, "y": 10}, {"x": 10, "y": 10}]},
+        {"strokeWidth": 1.1},
+        {"label": "999,9 m"},
+    ],
+)
+def test_measurement_rejects_bad_points_and_forged_rendering_fields(change):
+    annotation = {**_measure(), **change}
+    with pytest.raises(HTTPException) as raised:
+        render_pdf(_base_pdf(), [annotation], flatten=False)
+    assert raised.value.status_code == 422
+
+
+def test_measurement_ratio_boundaries_are_accepted():
+    for ratio in (0.001, 1_000_000):
+        rendered = render_pdf(_base_pdf(), [_measure(ratio=ratio)], flatten=False)
+        assert PdfReader(BytesIO(rendered)).pages[0]["/Annots"]
+
+
+def test_measurement_layout_uses_exact_width_ticks_and_short_line_offsets():
+    reader = PdfReader(BytesIO(_base_pdf()))
+    geometry = project_pdf_editor._page_geometry(reader.pages[0])
+    long_layout = project_pdf_editor._measure_layout(_measure(), geometry)
+    expected_text_width = 11 * (0.556 * 2 + 0.278 * 2 + 0.889)
+
+    assert long_layout.label == "6,3 m"
+    assert long_layout.text_width == pytest.approx(expected_text_width)
+    assert long_layout.box[2] == pytest.approx(expected_text_width + 6)
+    assert long_layout.box[0] + long_layout.box[2] / 2 == pytest.approx(
+        (_measure()["points"][0]["x"] + _measure()["points"][1]["x"]) / 2
+    )
+    for start, end in long_layout.ticks:
+        assert ((end.x - start.x) ** 2 + (end.y - start.y) ** 2) ** 0.5 == pytest.approx(8)
+
+    short_top = {**_measure(ratio=1), "points": [{"x": 80, "y": 10}, {"x": 90, "y": 10}]}
+    short_middle = {
+        **short_top,
+        "points": [{"x": 80, "y": 50}, {"x": 90, "y": 50}],
+    }
+    assert project_pdf_editor._measure_layout(short_top, geometry).box[1] + 8 == 24
+    assert project_pdf_editor._measure_layout(short_middle, geometry).box[1] + 8 == 36
+
+    vertical_right = {
+        **short_top,
+        "points": [{"x": 50, "y": 50}, {"x": 50, "y": 60}],
+    }
+    vertical_left = {
+        **short_top,
+        "points": [{"x": 270, "y": 50}, {"x": 270, "y": 60}],
+    }
+    right_layout = project_pdf_editor._measure_layout(vertical_right, geometry)
+    left_layout = project_pdf_editor._measure_layout(vertical_left, geometry)
+    right_width = right_layout.box[2]
+    left_width = left_layout.box[2]
+    assert right_layout.box[0] + right_width / 2 == pytest.approx(50 + right_width / 2 + 7)
+    assert left_layout.box[0] + left_width / 2 == pytest.approx(270 - left_width / 2 - 7)
+    assert right_layout.box[0] >= 1
+    assert left_layout.box[0] + left_width <= geometry.viewport_width - 1
+
+
+@pytest.mark.parametrize(
+    ("raw_decimeters", "expected"),
+    [(62.499, "6,2 m"), (62.501, "6,3 m"), (63020, "6302,0 m")],
+)
+def test_measurement_rounds_directly_to_one_decimal_without_intermediate_rounding(
+    raw_decimeters, expected
+):
+    reader = PdfReader(BytesIO(_base_pdf()))
+    geometry = project_pdf_editor._page_geometry(reader.pages[0])
+    ratio = 100
+    length = raw_decimeters * 7200 / (25.4 * ratio)
+    annotation = {
+        **_measure(ratio=ratio),
+        "points": [{"x": 20, "y": 60}, {"x": 20 + length, "y": 60}],
+    }
+
+    assert project_pdf_editor._measure_layout(annotation, geometry).label == expected
+
+
+def test_measurement_label_is_rejected_if_one_point_margin_cannot_fit():
+    writer = PdfWriter()
+    writer.add_blank_page(width=35, height=40)
+
+    with pytest.raises(HTTPException) as raised:
+        render_pdf(_write(writer), [_measure()], flatten=False)
+
+    assert raised.value.status_code == 422
+    assert "Beschriftung" in str(raised.value.detail)
+
+
+def test_measurement_can_be_added_to_a_new_blank_pdf():
+    writer = PdfWriter()
+    writer.add_blank_page(width=300, height=400)
+    annotation = _measure()
+
+    rendered = render_pdf(_write(writer), [annotation], flatten=False)
+    basis, restored = split_pdf(rendered)
+
+    assert restored == [annotation]
+    assert len(PdfReader(BytesIO(basis)).pages) == 1
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+@pytest.mark.parametrize("flatten", [False, True])
+def test_measurement_honors_rotation_and_user_unit(rotation, flatten):
+    writer = PdfWriter()
+    writer.pdf_header = "%PDF-1.7"
+    page = writer.add_blank_page(width=300, height=220)
+    page.cropbox.lower_left = (50, 20)
+    page.cropbox.upper_right = (250, 170)
+    page[NameObject("/UserUnit")] = NumberObject(2)
+    if rotation:
+        page.rotate(rotation)
+    annotation = _measure()
+
+    rendered = render_pdf(_write(writer), [annotation], flatten=flatten)
+    result_page = PdfReader(BytesIO(rendered)).pages[0]
+
+    assert rendered.startswith(b"%PDF-1.7")
+    if flatten:
+        assert "6,3 m" in (result_page.extract_text() or "")
+        assert result_page.get("/Annots") is None
+    else:
+        stamp = result_page["/Annots"][0].get_object()
+        assert b"0.55 w" in stamp["/AP"]["/N"].get_object().get_data()
+        _, restored = split_pdf(rendered)
+        assert restored == [annotation]
+
+
 def test_attachments_are_appended_in_order_and_editor_pages_are_continuous():
     base = _base_pdf(pages=2)
     first = _base_pdf(pages=2)
@@ -430,6 +607,25 @@ def test_attachment_beg_stamps_become_permanent_content_and_survive_future_save(
     saved_reader = PdfReader(BytesIO(saved_again))
     assert saved_reader.pages[1].get("/Annots") is None
     assert "Dauerhafte Anhang-Markierung" in (saved_reader.pages[1].extract_text() or "")
+    assert b"/BEGProducer" not in saved_again
+
+
+def test_measurement_on_appended_page_keeps_old_attachment_measurement_fixed():
+    attachment = render_pdf(_base_pdf(), [_measure(ratio=10)], flatten=False)
+    current = _measure(page=2)
+
+    combined = render_pdf_with_attachments(_base_pdf(), [current], False, [attachment], [1, 1])
+    appended_page = PdfReader(BytesIO(combined)).pages[1]
+
+    assert "0,6 m" in (appended_page.extract_text() or "")
+    assert len(appended_page["/Annots"]) == 1
+    _, restored = split_pdf(combined)
+    assert restored == [current]
+
+    saved_again = render_pdf(combined, [], flatten=False)
+    saved_page = PdfReader(BytesIO(saved_again)).pages[1]
+    assert "0,6 m" in (saved_page.extract_text() or "")
+    assert saved_page.get("/Annots") is None
     assert b"/BEGProducer" not in saved_again
 
 

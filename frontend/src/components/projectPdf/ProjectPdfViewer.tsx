@@ -73,6 +73,7 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
   }, [zoom, changeZoom]);
   const [thumbnails, setThumbnails] = useState(true);
   const [tool, setTool] = useState<Tool>("highlight");
+  const [measureRatio, setMeasureRatio] = useState<number | null>(null);
   const [prefs, setPrefs] = useState(defaults);
   const [edit, setEdit] = useState(() => editor([]));
   const readAttachments = usePdfAttachments(edit);
@@ -176,17 +177,19 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
       setEdit(changeDraft(edit, { ...edit.draft.value, ...change }));
       dialog.current?.querySelector("textarea")?.focus({ preventScroll: true });
     } else if (selected) {
-      if (isNote(selected)) return;
+      if (isNote(selected) || selected.kind === "measure") return;
       const value = selected.kind === "highlight" ? { ...selected, color: change.marker ?? selected.color } : { ...selected, ...change };
       setEdit(replace(edit, edit.selected, value));
     }
   }
 
-  function selectTool(next: Tool) {
+  function selectTool(next: Tool, ratio = measureRatio) {
+    if (next === "measure" && ratio === null) return;
     const done = complete();
     if (!done) return;
     window.getSelection()?.removeAllRanges();
     setEdit({ ...done, selected: -1 });
+    if (next === "measure") setMeasureRatio(ratio);
     setTool(next);
   }
 
@@ -279,6 +282,7 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
       const result = await api.restore(source.etag, preview.version.id);
       setSource({ ...preview.file, etag: result.etag });
       setEdit(editor(preview.file.annotations));
+      setMeasureRatio(null);
       setPreview(null);
       setVersionsOpen(false);
       setNotice("Version wiederhergestellt");
@@ -301,6 +305,7 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
       else if (preview) setPreview(null);
       else if (edit.draft) onDraft(null);
       else if (selected) setEdit({ ...edit, selected: -1 });
+      else if (tool === "measure") selectTool("select");
       else close();
     } else if (mod && key === "s") {
       event.preventDefault();
@@ -318,7 +323,7 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
 
   const renderOverlay: PdfPagesProps["renderOverlay"] = (n, width, height, factor, thumbnail) => (
     <AnnotationLayer page={n} width={width} height={height} scale={factor} thumbnail={thumbnail}
-      entries={byPage.get(n) ?? []} tool={canEdit ? tool : "hand"} prefs={prefs}
+      entries={byPage.get(n) ?? []} tool={canEdit ? tool : "hand"} prefs={prefs} measureRatio={measureRatio}
       selected={preview ? -1 : edit.selected} draft={preview ? null : edit.draft} onDraft={onDraft} onDone={complete}
       onSelect={index => {
         setPrefs(preferencesFor(edit.items[index], prefs));
@@ -330,7 +335,11 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
 
   return <dialog ref={dialog} className="project-pdf-viewer" aria-label={"PDF " + item.name}
     onDragEnter={blockFolderDrop} onDragOver={blockFolderDrop} onDragLeave={blockFolderDrop} onDrop={blockFolderDrop}
-    onKeyDown={keyDown} onCancel={event => { event.preventDefault(); close(); }}>
+    onKeyDown={keyDown} onCancel={event => {
+      event.preventDefault();
+      if (tool === "measure") selectTool("select");
+      else close();
+    }}>
     <div inert={busy} className="pp-bars">
       <PdfToolbar fileName={item.name} dirty={dirty} busy={busy} ready={!!source && !!count} preview={!!preview}
         canUndo={canEdit && !edit.draft && !!edit.undo.length} canRedo={canEdit && !edit.draft && !!edit.redo.length}
@@ -342,6 +351,8 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
           setVersionsOpen(!versionsOpen);
         }}
         thumbnails={thumbnails} onThumbnails={() => setThumbnails(!thumbnails)} scale={scale} zoom={zoom} onZoom={zoomFromControls}
+        measureRatio={measureRatio} onMeasure={ratio => selectTool("measure", ratio)}
+        selectedRatio={selected?.kind === "measure" ? selected.ratio : undefined}
         prefs={prefs} onStyle={setStyle} tool={tool} onTool={selectTool}
         mode={edit.draft?.value.kind ?? (selected && isNote(selected) ? "select" : selected?.kind) ?? tool} />
     </div>

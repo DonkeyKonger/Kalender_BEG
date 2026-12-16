@@ -2,10 +2,11 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeft, ArrowUpRight, Bold, Check, ChevronDown, Circle, Eraser, FileText, Hand,
   Highlighter, History, Italic, LoaderCircle, MessageSquare, Minus, MousePointer2,
-  PaintBucket, PanelLeft, Pencil, Redo2, Save, Slash, Square, Type, Underline, Undo2, X,
+  PaintBucket, PanelLeft, Pencil, Redo2, Ruler, Save, Slash, Square, Type, Underline, Undo2, X,
 } from "lucide-react";
 import { inks, markers, type Preferences, type Tool } from "./annotations";
 import type { PdfZoom } from "./zoom";
+import { parsePlanScale, planScales, scaleLabel } from "./measurement";
 
 type Props = {
   fileName: string; dirty: boolean; busy: boolean; ready: boolean;
@@ -14,6 +15,7 @@ type Props = {
   onUndo: () => void; onRedo: () => void;
   thumbnails: boolean; onThumbnails: () => void;
   scale: number; zoom: PdfZoom; onZoom: (zoom: PdfZoom) => void;
+  measureRatio: number | null; selectedRatio?: number; onMeasure: (ratio: number) => void;
   tool: Tool; mode: Tool; onTool: (tool: Tool) => void;
   prefs: Preferences; onStyle: (change: Partial<Preferences>) => void;
 };
@@ -61,6 +63,36 @@ function Popover({ name, label, title, content, active, disabled, children, alig
   </div>;
 }
 
+function ScalePicker({ ratio, onChoose }: { ratio: number | null; onChoose: (ratio: number) => void }) {
+  const [custom, setCustom] = useState("");
+  const apply = useRef<HTMLButtonElement>(null);
+  const value = parsePlanScale(custom);
+  const invalid = !!custom && value === null;
+  return <div className="pp-plan-scales">
+    <strong>Maßstab festlegen</strong>
+    <div className="pp-scale-choices">
+      {planScales.map(n => <button key={n} type="button" aria-pressed={ratio === n}
+        onClick={() => onChoose(n)}>{scaleLabel(n)}</button>)}
+    </div>
+    <label htmlFor="pp-custom-scale">Eigener Maßstab</label>
+    <div className="pp-scale-entry">
+      <span>1 :</span>
+      <input id="pp-custom-scale" type="text" inputMode="decimal" placeholder="z. B. 125"
+        value={custom} aria-invalid={invalid} onChange={event => setCustom(event.target.value)}
+        onKeyDown={event => {
+          if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            apply.current?.click();
+          }
+        }} />
+      <button ref={apply} type="button" disabled={value === null}
+        onClick={() => { if (value !== null) onChoose(value); }}>Übernehmen</button>
+    </div>
+    {invalid ? <small role="alert">Bitte eine Zahl zwischen 0,001 und 1000000 eingeben.</small>
+      : <small>{ratio ? "Der neue Maßstab gilt für weitere Messungen." : "Wähle den Maßstab des Plans vor der ersten Messung."}</small>}
+  </div>;
+}
+
 function ColorPicker({ value, background, onStyle }: {
   value: string | null; background?: boolean; onStyle: Props["onStyle"];
 }) {
@@ -85,6 +117,7 @@ export function PdfToolbar(p: Props) {
   const shape = shapes.find(([key]) => key === tool);
   const ShapeIcon = shape?.[2] ?? Pencil;
   const text = mode === "text" || mode === "callout";
+  const measureButton = <><Ruler /><span className="pp-caption">Messen</span></>;
   const toggleTool = (key: Tool) => p.onTool(tool === key ? "select" : key);
   const selectTool = (key: Tool, name: string, icon: ReactNode, caption = false) => (
     <button type="button" title={name} aria-label={name} aria-pressed={tool === key}
@@ -139,9 +172,17 @@ export function PdfToolbar(p: Props) {
               <Icon />{name}{tool === key && <Check />}</button>)}
           </Popover>
         </div>
+        {p.measureRatio !== null && selectTool("measure", "Messen", <Ruler />, true)}
+        {(p.measureRatio === null || tool === "measure") &&
+          <Popover name="measure" label={p.measureRatio === null ? "Messen" : "Maßstab ändern"} disabled={!p.ready}
+            content={p.measureRatio === null ? measureButton : scaleLabel(p.measureRatio)}>
+            <ScalePicker ratio={p.measureRatio} onChoose={p.onMeasure} />
+          </Popover>}
         {selectTool("erase", "Anmerkung entfernen", <Eraser />)}
         <div className="pp-spacer" />
         <div className="pp-options">
+          {tool === "measure" && <span className="pp-measure-hint">Strecke ziehen · ⇧ für waagerecht oder senkrecht</span>}
+          {p.selectedRatio && <span className="pp-measure-hint">Maßstab {scaleLabel(p.selectedRatio)}</span>}
           {mode === "highlight" && markers.map(([name, color]) =>
             <button type="button" key={name} title={name} aria-label={"Markierfarbe " + name} aria-pressed={prefs.marker === color}
               onClick={() => onStyle({ marker: color })}><span className="pp-dot" style={{ backgroundColor: color }} /></button>)}

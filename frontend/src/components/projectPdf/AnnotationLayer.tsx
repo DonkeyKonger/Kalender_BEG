@@ -2,21 +2,24 @@ import { useRef, useState, type PointerEvent } from "react";
 import {
   arrowPath, bounds, calloutPath, clamp, enclosingBox, isNote, move, newNote, noteFont, noteInputStyle, round,
   NOTE_LINE_HEIGHT, NOTE_PADDING,
-  type Annotation, type Note, type Point, type Preferences, type Shape, type Tool,
+  type Annotation, type Measurement, type Note, type Point, type Preferences, type Shape, type Tool,
 } from "./annotations";
 import type { Draft } from "./editor";
+import { MeasurementInput, MeasurementMark } from "./MeasurementLayer";
+import { measureEnd } from "./measurement";
 
 export type Entry = { index: number; value: Annotation };
 type Props = {
   page: number; width: number; height: number; scale: number; thumbnail: boolean;
   entries: Entry[]; tool: Tool; prefs: Preferences; selected: number;
+  measureRatio: number | null;
   draft: Draft | null; onDraft: (draft: Draft | null) => void; onDone: () => void;
   onSelect: (index: number) => void; onChange: (value: Annotation, index: number) => void;
   onDelete: (index: number) => void;
 };
 type Gesture = {
   id: number; start: Point; index: number; original: Annotation;
-  action: "draw" | "move" | "resize" | "tip";
+  action: "draw" | "move" | "resize" | "tip" | "first" | "last";
 };
 
 function Drawing({ shape }: { shape: Shape }) {
@@ -32,7 +35,7 @@ function Drawing({ shape }: { shape: Shape }) {
   return <polyline points={points.map(p => p.x + "," + p.y).join(" ")} {...style} />;
 }
 
-function Artwork({ value, editing }: { value: Annotation; editing: boolean }) {
+function Artwork({ value, editing }: { value: Exclude<Annotation, Measurement>; editing: boolean }) {
   if (value.kind === "highlight") return <g fill={value.color} opacity={.53}>
     {value.rects.map((rect, i) => <rect key={i} {...rect} />)}
   </g>;
@@ -81,7 +84,7 @@ export function AnnotationLayer(props: Props) {
   }
 
   function begin(event: PointerEvent) {
-    if (event.button !== 0 || thumbnail || tool === "hand" || tool === "highlight") return;
+    if (event.button !== 0 || thumbnail || tool === "hand" || tool === "highlight" || tool === "measure") return;
     if ((event.target as Element).closest("textarea,button")) return;
     // Keep the focus React gives the new textarea. The browser's default
     // pointer action would otherwise move it back to the dialog after mount.
@@ -121,7 +124,12 @@ export function AnnotationLayer(props: Props) {
     const distance = Math.hypot(dx, dy);
     let next: Annotation = item;
     if (action === "move") next = move(item, dx, dy, width, height);
-    else if (isNote(item)) {
+    else if (item.kind === "measure") {
+      const first = action === "first";
+      const fixed = item.points[first ? 1 : 0];
+      const end = measureEnd(fixed, b, event.shiftKey);
+      next = { ...item, points: first ? [end, fixed] : [fixed, end] };
+    } else if (isNote(item)) {
       if (action === "resize") next = { ...item, box: { ...item.box,
         width: clamp(item.box.width + dx, 32, width - item.box.x),
         height: clamp(item.box.height + dy, item.fontSize * NOTE_LINE_HEIGHT + 2 * NOTE_PADDING, height - item.box.y),
@@ -140,6 +148,10 @@ export function AnnotationLayer(props: Props) {
     if (!final) { setPreview({ value: next, index }); return; }
     gesture.current = null;
     setPreview(null);
+    if (next.kind === "measure") {
+      const [p, q] = next.points;
+      if (Math.hypot(q.x - p.x, q.y - p.y) * scale < 1) return;
+    }
     if (isNote(next) && (writing || action === "draw")) {
       onDraft({ value: next, index, width, height });
     } else if (distance * scale > 1 || ("points" in next && next.kind === "pen" && action === "draw" && next.points.length > 3)) {
@@ -185,12 +197,21 @@ export function AnnotationLayer(props: Props) {
       </svg>}
     <svg className="pp-artwork" viewBox={"0 0 " + width + " " + height} preserveAspectRatio="none" aria-hidden="true">
       {shown.map(({ index, value }) => value.kind !== "highlight" && <g key={index} data-annotation={index} data-kind={value.kind}>
-        <Artwork value={value} editing={Boolean(writing && writing.index === index)} />
+        {value.kind === "measure"
+          ? <MeasurementMark value={value} width={width} height={height} scale={thumbnail ? 1 : scale} />
+          : <Artwork value={value} editing={Boolean(writing && writing.index === index)} />}
         {canMoveNotes && isNote(value) && noteEdge(value, index)}
       </g>)}
-      {focused && <rect {...enclosingBox(focused)} fill="none" stroke="#1564b9" strokeDasharray="4 3"
+      {focused?.kind === "measure" ? focused.points.map((p, i) => <circle key={i} cx={p.x} cy={p.y}
+        r={5 / scale} pointerEvents="all" fill="white" stroke="#1564b9" strokeWidth={1.5 / scale}
+        cursor="crosshair" onPointerDown={event => {
+          if (event.button === 0) start(event, focused, selected, i === 0 ? "first" : "last");
+        }} />) : focused && <rect {...enclosingBox(focused)} fill="none" stroke="#1564b9" strokeDasharray="4 3"
         strokeWidth={1.5} vectorEffect="non-scaling-stroke" pointerEvents="none" />}
     </svg>
+    {!thumbnail && tool === "measure" && props.measureRatio !== null &&
+      <MeasurementInput key={props.measureRatio} page={page} width={width} height={height} scale={scale} ratio={props.measureRatio}
+        onFinish={value => props.onChange(value, -1)} />}
     {editing && writing && <>
       <textarea className="pp-text-input" aria-label="Anmerkung" autoFocus spellCheck={false}
         aria-description="Enter übernimmt den Text, Umschalt+Enter fügt eine neue Zeile ein, Escape bricht ab."

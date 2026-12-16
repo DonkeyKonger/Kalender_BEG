@@ -3,6 +3,7 @@ export type Point = { x: number; y: number };
 export type Box = Point & { width: number; height: number };
 type Base = { page: number; color: string };
 export type Mark = Base & { kind: "highlight"; rects: Box[] };
+export type Measurement = Base & { kind: "measure"; ratio: number; points: Point[] };
 export type Shape = Base & {
   kind: "pen" | "line" | "arrow" | "rectangle" | "ellipse";
   points: Point[];
@@ -22,7 +23,7 @@ export type Note = Base & NoteStyle & {
   text: string;
   tip?: Point;
 };
-export type Annotation = Mark | Shape | Note;
+export type Annotation = Mark | Shape | Note | Measurement;
 export type Tool = Annotation["kind"] | "select" | "hand" | "erase";
 export type Preferences = NoteStyle & { strokeWidth: number; marker: string };
 
@@ -45,7 +46,7 @@ export function isNote(a: Annotation): a is Note {
 }
 
 export function preferencesFor(a: Annotation | undefined, previous: Preferences): Preferences {
-  if (!a) return previous;
+  if (!a || a.kind === "measure") return previous;
   if (a.kind === "highlight") return { ...previous, marker: a.color };
   if ("points" in a) return { ...previous, color: a.color, strokeWidth: a.strokeWidth };
   const { fontSize, bold, italic, underline, color, background } = a;
@@ -74,6 +75,8 @@ export function move(a: Annotation, dx: number, dy: number, width: number, heigh
   const b = enclosingBox(a);
   const x = clamp(dx, -b.x, width - b.width - b.x);
   const y = clamp(dy, -b.y, height - b.height - b.y);
+  // Translate both endpoints by exactly the same vector, without rounding the length.
+  if (a.kind === "measure") return { ...a, points: a.points.map(p => ({ x: p.x + x, y: p.y + y })) };
   const offset = <T extends Point>(p: T) => ({ ...p, x: round(p.x + x), y: round(p.y + y) });
   // A callout stays attached to its reference even when its text is moved.
   if ("box" in a) return { ...a, box: offset(a.box) };

@@ -76,6 +76,7 @@ after(() => {
 });
 
 const annotations = await importBundle("src/components/projectPdf/annotations.ts");
+const measurement = await importBundle("src/components/projectPdf/measurement.ts");
 const editorModule = await importBundle("src/components/projectPdf/editor.ts");
 const apiModule = await importBundle("src/components/projectPdf/projectPdfApi.ts", [apiMockPlugin]);
 const { PdfToolbar } = await importBundle("src/components/projectPdf/PdfToolbar.tsx");
@@ -208,6 +209,68 @@ test("PDF zoom shortcuts support Ctrl and Command without interfering with text 
     assert.equal(pdfZoomShortcut({ key, altKey: true, ctrlKey: true }, 1), undefined);
     assert.equal(pdfZoomShortcut({ key, metaKey: true, isComposing: true }, 1), undefined);
   }
+});
+
+test("the ruler requires a scale before the first measurement and can be toggled off", () => {
+  const calls = [];
+  const toolbar = (tool, measureRatio) => elements(PdfToolbar({
+    tool, mode: tool, measureRatio, prefs: annotations.defaults, ready: true,
+    onTool: key => calls.push(key),
+  }));
+  const initial = toolbar("select", null);
+  assert.ok(initial.find(node => node.props.name === "measure" && node.props.label === "Messen"));
+  assert.ok(!initial.find(node => node.props["aria-label"] === "Messen"));
+  const active = toolbar("measure", 37.5);
+  assert.equal(active.find(node => node.props.name === "measure").props.content, "1:37,5");
+  active.find(node => node.props["aria-label"] === "Messen").props.onClick();
+  assert.deepEqual(calls, ["select"]);
+  assert.ok(!layerElements({ tool: "measure", measureRatio: null }).some(node => node.props.onFinish));
+  assert.ok(!layerElements({ tool: "measure", measureRatio: 50, thumbnail: true }).some(node => node.props.onFinish));
+  assert.ok(layerElements({ tool: "measure", measureRatio: 50 }).some(node => node.props.onFinish));
+});
+
+test("plan scales accept German decimal input or an explicit 1:n ratio", () => {
+  assert.deepEqual(measurement.planScales, [25, 50, 75, 100, 200]);
+  for (const ratio of [...measurement.planScales, 37.5, 0.001, 1000000]) {
+    assert.equal(measurement.parsePlanScale(measurement.scaleLabel(ratio)), ratio);
+    assert.equal(measurement.parsePlanScale(String(ratio)), ratio);
+  }
+  assert.equal(measurement.parsePlanScale(" 1 : 12,5 "), 12.5);
+  for (const text of ["", "0", "1:0", "-2", "2:50", "NaN", "1e2", "1,5,0", "1:", "0.0001", "1000001"]) {
+    assert.equal(measurement.parsePlanScale(text), null);
+  }
+});
+
+test("measurements use physical points, round directly to tenths of a metre and stay stable at every zoom", () => {
+  const start = { x: 90, y: 120 };
+  const length = 100 * 72 / 25.4;
+  const value = { page: 1, kind: "measure", color: "#07834d", ratio: 50,
+    points: [start, { x: start.x + length * 0.6, y: start.y + length * 0.8 }] };
+  const label = (v, factor = 1) => measurement.measureLayout(v, 600, 800, factor).label;
+  for (const [ratio, text] of [[25, "2,5 m"], [50, "5,0 m"], [75, "7,5 m"], [100, "10,0 m"], [200, "20,0 m"]]) {
+    assert.equal(label({ ...value, ratio }), text);
+  }
+  for (const [metres, expected] of [[6.302, "6,3 m"], [6.3499, "6,3 m"], [6.3501, "6,4 m"], [3.83, "3,8 m"]]) {
+    const end = { x: start.x + metres * 72000 / (25.4 * value.ratio), y: start.y };
+    for (const factor of [1, 1.5, 4]) assert.equal(label({ ...value, points: [start, end] }, factor), expected);
+  }
+  assert.equal(label(annotations.move(value, -300, 180.255, 600, 800)), "5,0 m");
+  assert.equal(annotations.preferencesFor(value, annotations.defaults), annotations.defaults);
+  const withLine = editorModule.record(editorModule.editor([]), [value]);
+  const undone = editorModule.historyStep(withLine, "undo");
+  assert.deepEqual(undone.items, []);
+  assert.deepEqual(editorModule.historyStep(undone, "redo").items, [value]);
+});
+
+test("Shift locks a distance to the dominant axis and short labels stay inside the page", () => {
+  const start = { x: 95, y: 5 }, end = { x: 94, y: 18 };
+  assert.deepEqual(measurement.measureEnd(start, end, false), end);
+  assert.deepEqual(measurement.measureEnd(start, end, true), { x: 95, y: 18 });
+  assert.deepEqual(measurement.measureEnd(start, { x: 82, y: 4 }, true), { x: 82, y: 5 });
+  const layout = measurement.measureLayout({ ratio: 25, points: [start, end] }, 100, 200);
+  assert.ok(layout.x + layout.boxWidth / 2 < 95);
+  assert.ok(layout.y >= 9);
+  assert.ok(!layout.line.includes("NaN"));
 });
 
 test("clicking any active PDF tool returns to the pointer, including the drawing button and menu", () => {
