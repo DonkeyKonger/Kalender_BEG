@@ -3145,9 +3145,9 @@ function ProjectFolderDocumentBrowser({
       {downloadError ? <div className="project-record-empty-state is-error"><strong>{downloadError}</strong></div> : null}
       {deleteError ? <div className="project-record-empty-state is-error" role="alert"><strong>{deleteError}</strong></div> : null}
       {deleteMessage ? <div className="project-record-empty-state is-success" role="status">{deleteMessage}</div> : null}
-      {pdfFile && createPortal(
+      {pdfFile && user && createPortal(
         <Suspense fallback={<div role="status" className="project-record-empty-state">PDF wird geöffnet …</div>}>
-          <ProjectPdfViewer siteId={siteId} folderKey={folder.folder_key} item={pdfFile}
+          <ProjectPdfViewer key={user.id} userId={user.id} siteId={siteId} folderKey={folder.folder_key} item={pdfFile}
             onClose={() => setPdfFile(null)}
             onSaved={(saved) => {
               if (saved.id !== pdfFile.id) window.dispatchEvent(new Event("project-files-changed"));

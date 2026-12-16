@@ -9,6 +9,7 @@ import { AnnotationLayer, type Entry } from "./AnnotationLayer";
 import { PdfPages, type PdfPagesNavigation, type PdfPagesProps } from "./PdfPages";
 import { PdfToolbar } from "./PdfToolbar";
 import { projectPdfApi, type PdfSource, type Version } from "./projectPdfApi";
+import { pdfZoomShortcut, readPdfZoom, writePdfZoom, type PdfZoom } from "./zoom";
 import "./ProjectPdfViewer.css";
 
 // Only visible annotations subscribe to editor changes. Typing in a long document
@@ -20,6 +21,7 @@ const renderPage: PdfPagesProps["renderOverlay"] = (...args) => (
 );
 
 type ViewerProps = {
+  userId: number;
   siteId: number;
   folderKey: string;
   item: ProjectFolderDocumentItem;
@@ -44,7 +46,7 @@ function formatVersion(v: Version) {
   return v.modified ? new Date(v.modified).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" }) : "Version " + v.id;
 }
 
-export default function ProjectPdfViewer({ siteId, folderKey, item, onSaved, onClose }: ViewerProps) {
+export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSaved, onClose }: ViewerProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const navigation = useRef<PdfPagesNavigation | null>(null);
   const api = useMemo(() => projectPdfApi(siteId, folderKey, item.id), [siteId, folderKey, item.id]);
@@ -58,8 +60,17 @@ export default function ProjectPdfViewer({ siteId, folderKey, item, onSaved, onC
   const [reload, setReload] = useState(0);
   const [page, setPage] = useState(1);
   const [count, setCount] = useState(0);
-  const [scale, setScale] = useState(1);
-  const [zoom, setZoom] = useState<PdfPagesProps["zoom"]>("width");
+  const [zoom, setZoom] = useState(() => readPdfZoom(userId));
+  const [scale, setScale] = useState(typeof zoom === "number" ? zoom : 1);
+  const changeZoom = useCallback((next: PdfZoom) => {
+    setZoom(next);
+    writePdfZoom(userId, next);
+  }, [userId]);
+  const zoomFromControls = useCallback((next: PdfZoom) => {
+    if (zoom === next) return;
+    navigation.current?.anchorZoom();
+    changeZoom(next);
+  }, [zoom, changeZoom]);
   const [thumbnails, setThumbnails] = useState(true);
   const [tool, setTool] = useState<Tool>("highlight");
   const [prefs, setPrefs] = useState(defaults);
@@ -85,6 +96,21 @@ export default function ProjectPdfViewer({ siteId, folderKey, item, onSaved, onC
     modal.showModal();
     return () => modal.close();
   }, []);
+  useEffect(() => {
+    // Closing a popover can put focus on the document body, outside the dialog.
+    const modal = dialog.current;
+    function zoomKey(event: globalThis.KeyboardEvent) {
+      if (!modal?.open || event.defaultPrevented) return;
+      if (event.target !== document.body && !(event.target instanceof Node && modal.contains(event.target))) return;
+      const next = pdfZoomShortcut(event, scale);
+      if (next === undefined) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (count && !busy) zoomFromControls(next);
+    }
+    document.addEventListener("keydown", zoomKey, true);
+    return () => document.removeEventListener("keydown", zoomKey, true);
+  }, [busy, count, scale, zoomFromControls]);
   useEffect(() => {
     const controller = new AbortController();
     void loadCompatiblePdfJs().catch(() => undefined);
@@ -315,7 +341,7 @@ export default function ProjectPdfViewer({ siteId, folderKey, item, onSaved, onC
           setVersions(null);
           setVersionsOpen(!versionsOpen);
         }}
-        thumbnails={thumbnails} onThumbnails={() => setThumbnails(!thumbnails)} scale={scale} onZoom={setZoom}
+        thumbnails={thumbnails} onThumbnails={() => setThumbnails(!thumbnails)} scale={scale} zoom={zoom} onZoom={zoomFromControls}
         prefs={prefs} onStyle={setStyle} tool={tool} onTool={selectTool}
         mode={edit.draft?.value.kind ?? (selected && isNote(selected) ? "select" : selected?.kind) ?? tool} />
     </div>
@@ -330,7 +356,7 @@ export default function ProjectPdfViewer({ siteId, folderKey, item, onSaved, onC
         data={preview?.file.data ?? source.data} showThumbnails={thumbnails}
         attachments={preview ? undefined : edit.attachments} onAppend={preview ? undefined : onAppend} busy={busy}
         zoom={zoom} hand={tool === "hand"} navigationRef={navigation}
-        onZoom={setZoom} onScale={setScale} onPage={setPage} onCount={setCount}
+        onZoom={changeZoom} onScale={setScale} onPage={setPage} onCount={setCount}
         onError={setError} renderOverlay={renderPage} /></Overlay.Provider>
         : error ? <button type="button" className="pp-retry" onClick={() => { setError(""); setReload(reload + 1); }}>Erneut laden</button>
         : <div className="pp-loading" role="status"><LoaderCircle className="pp-spin" />PDF wird geladen …</div>}

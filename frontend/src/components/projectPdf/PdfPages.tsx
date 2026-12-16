@@ -15,13 +15,12 @@ import {
 import { Plus } from "lucide-react";
 import type { PDFPageProxy } from "pdfjs-dist";
 import type { LoadedPdf, PdfAttachment } from "./pdfAttachments";
+import { MIN_ZOOM, MAX_ZOOM, type PdfZoom } from "./zoom";
 import { loadCompatiblePdfJs } from "../../lib/pdfJsCompatibility";
 
 import "./PdfPages.css";
 
 const CSS_PIXELS_PER_PDF_POINT = 96 / 72;
-const MIN_ZOOM = 0.1;
-const MAX_ZOOM = 8;
 const PAGE_GAP = 16;
 const PAGE_HORIZONTAL_PADDING = 44;
 const PAGE_VERTICAL_PADDING = 32;
@@ -36,6 +35,7 @@ type PageSize = {
 
 export type PdfPagesNavigation = {
   goTo: (page: number) => void;
+  anchorZoom: () => void;
 };
 
 export type PdfPagesProps = {
@@ -44,7 +44,7 @@ export type PdfPagesProps = {
   onAppend?: (files: File[]) => void;
   busy: boolean;
   showThumbnails: boolean;
-  zoom: number | "width" | "fit";
+  zoom: PdfZoom;
   hand: boolean;
   onZoom: (zoom: number) => void;
   onScale: (actualZoom: number) => void;
@@ -497,14 +497,6 @@ export function PdfPages({
   }, [activePage, goTo, onCountRef, pageCount]);
 
   useEffect(() => {
-    const navigation: PdfPagesNavigation = { goTo };
-    navigationRef.current = navigation;
-    return () => {
-      if (navigationRef.current === navigation) navigationRef.current = null;
-    };
-  }, [goTo, navigationRef]);
-
-  useEffect(() => {
     const viewport = viewportRef.current;
     if (!viewport || pageCount <= 0 || typeof IntersectionObserver === "undefined") return;
     const visible = new Map<number, IntersectionObserverEntry>();
@@ -541,34 +533,54 @@ export function PdfPages({
     thumbnailElementsRef.current.get(activePage)?.closest("button")?.scrollIntoView({ block: "nearest" });
   }, [activePage, showThumbnails]);
 
-  const handleWheel = useCallback(
-    (event: WheelEvent) => {
-      if (!event.ctrlKey && !event.metaKey) return;
-      event.preventDefault();
+  // Keep the current reading position for keyboard/menu zoom, or the cursor
+  // position when zooming with the wheel.
+  const anchorZoom = useCallback(
+    (pointer?: WheelEvent) => {
       const viewport = viewportRef.current;
       if (!viewport) return;
 
       const viewportRect = viewport.getBoundingClientRect();
-      const pointedElement = document.elementFromPoint(event.clientX, event.clientY);
+      const x = pointer?.clientX ?? viewportRect.left + viewport.clientWidth / 2;
+      const y = pointer?.clientY ?? viewportRect.top + viewport.clientHeight / 2;
+      const pointedElement = document.elementFromPoint(x, y);
       const pointedPage = pointedElement?.closest<HTMLElement>("[data-pdf-page]:not([data-pdf-thumb])");
       const pageElement = pointedPage ?? pageElementsRef.current.get(activePage) ?? null;
       if (pageElement) {
         const pageRect = pageElement.getBoundingClientRect();
         zoomAnchorRef.current = {
           page: Number(pageElement.dataset.pdfPage),
-          fractionX: clamp((event.clientX - pageRect.left) / Math.max(1, pageRect.width), 0, 1),
-          fractionY: clamp((event.clientY - pageRect.top) / Math.max(1, pageRect.height), 0, 1),
-          pointerX: event.clientX - viewportRect.left,
-          pointerY: event.clientY - viewportRect.top,
+          fractionX: clamp((x - pageRect.left) / Math.max(1, pageRect.width), 0, 1),
+          fractionY: clamp((y - pageRect.top) / Math.max(1, pageRect.height), 0, 1),
+          pointerX: x - viewportRect.left,
+          pointerY: y - viewportRect.top,
           previousScale: pageScale,
         };
       }
+    },
+    [activePage, pageScale],
+  );
 
+  useEffect(() => {
+    const navigation: PdfPagesNavigation = { goTo, anchorZoom };
+    navigationRef.current = navigation;
+    return () => {
+      if (navigationRef.current === navigation) navigationRef.current = null;
+    };
+  }, [anchorZoom, goTo, navigationRef]);
+
+  const handleWheel = useCallback(
+    (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      const viewport = viewportRef.current;
+      if (!viewport) return;
+      anchorZoom(event);
       const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaMode === 2 ? event.deltaY * viewport.clientHeight : event.deltaY;
       const nextZoom = clamp(actualZoom * Math.exp(-delta * 0.002), MIN_ZOOM, MAX_ZOOM);
       onZoomRef.current(Math.round(nextZoom * 1000) / 1000);
     },
-    [activePage, actualZoom, onZoomRef, pageScale],
+    [actualZoom, anchorZoom, onZoomRef],
   );
 
   useEffect(() => {

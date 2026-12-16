@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeft, ArrowUpRight, Bold, Check, ChevronDown, Circle, Eraser, FileText, Hand,
-  Highlighter, History, Italic, LoaderCircle, MessageSquare, Minus, MousePointer2, MoveHorizontal,
-  PaintBucket, PanelLeft, Pencil, Plus, Redo2, Save, Slash, Square, Type, Underline, Undo2, X,
+  Highlighter, History, Italic, LoaderCircle, MessageSquare, Minus, MousePointer2,
+  PaintBucket, PanelLeft, Pencil, Redo2, Save, Slash, Square, Type, Underline, Undo2, X,
 } from "lucide-react";
-import { clamp, inks, markers, type Preferences, type Tool } from "./annotations";
-import type { PdfPagesProps } from "./PdfPages";
+import { inks, markers, type Preferences, type Tool } from "./annotations";
+import type { PdfZoom } from "./zoom";
 
 type Props = {
   fileName: string; dirty: boolean; busy: boolean; ready: boolean;
@@ -13,7 +13,7 @@ type Props = {
   onClose: () => void; onSave: (flatten: boolean) => void; onVersions: () => void;
   onUndo: () => void; onRedo: () => void;
   thumbnails: boolean; onThumbnails: () => void;
-  scale: number; onZoom: (zoom: PdfPagesProps["zoom"]) => void;
+  scale: number; zoom: PdfZoom; onZoom: (zoom: PdfZoom) => void;
   tool: Tool; mode: Tool; onTool: (tool: Tool) => void;
   prefs: Preferences; onStyle: (change: Partial<Preferences>) => void;
 };
@@ -25,8 +25,8 @@ const shapes = [
 const paper = [["Transparent", null], ["Weiß", "#ffffff"], ...markers] as const;
 const colors = [["Schwarz", "#000000"], ["Weiß", "#ffffff"], ...inks, ...markers.slice(0, 4)] as const;
 
-function Popover({ name, label, content, active, disabled, children, align = "left" }: {
-  name: string; label: string; content: ReactNode; active?: boolean; disabled?: boolean;
+function Popover({ name, label, title, content, active, disabled, children, align = "left" }: {
+  name: string; label: string; title?: string; content: ReactNode; active?: boolean; disabled?: boolean;
   children: ReactNode; align?: "left" | "right";
 }) {
   const box = useRef<HTMLDivElement>(null);
@@ -53,7 +53,7 @@ function Popover({ name, label, content, active, disabled, children, align = "le
     };
   }, [open]);
   return <div ref={box} className={"pp-popup pp-" + name}>
-    <button type="button" aria-expanded={open} aria-label={label} title={label} disabled={disabled}
+    <button type="button" aria-expanded={open} aria-label={label} title={title ?? label} disabled={disabled}
       className={active ? "pp-active" : ""} onClick={() => setOpen(!open)}>{content}<ChevronDown size={14} /></button>
     {open && !disabled && <div className={"pp-menu pp-" + align} onClick={e => {
       if ((e.target as Element).closest("button")) setOpen(false);
@@ -85,7 +85,6 @@ export function PdfToolbar(p: Props) {
   const shape = shapes.find(([key]) => key === tool);
   const ShapeIcon = shape?.[2] ?? Pencil;
   const text = mode === "text" || mode === "callout";
-  const setZoom = (value: number) => p.onZoom(clamp(Math.round(value * 100) / 100, .1, 8));
   const toggleTool = (key: Tool) => p.onTool(tool === key ? "select" : key);
   const selectTool = (key: Tool, name: string, icon: ReactNode, caption = false) => (
     <button type="button" title={name} aria-label={name} aria-pressed={tool === key}
@@ -119,14 +118,12 @@ export function PdfToolbar(p: Props) {
     <div className="pp-tools">
       <button type="button" title="Seitenübersicht" aria-label="Seitenübersicht" aria-pressed={p.thumbnails} onClick={p.onThumbnails}><PanelLeft /></button>
       <i />
-      <button type="button" title="Verkleinern" aria-label="Verkleinern" onClick={() => setZoom(p.scale / 1.2)}><Minus /></button>
-      <Popover name="zoom" label="Zoom" content={Math.round(p.scale * 100) + " %"}>
-        <button type="button" onClick={() => p.onZoom("width")}>Seitenbreite</button>
-        <button type="button" onClick={() => p.onZoom("fit")}>Ganze Seite</button>
-        {[50, 75, 100, 125, 150, 200, 300, 400].map(v => <button type="button" key={v} onClick={() => setZoom(v / 100)}>{v} %</button>)}
+      <Popover name="zoom" label="Zoom" title="Zoom (Strg oder ⌘ mit +, − oder 0)" content={Math.round(p.scale * 100) + " %"}>
+        <button type="button" aria-pressed={p.zoom === "width"} onClick={() => p.onZoom("width")}>Seitenbreite</button>
+        <button type="button" aria-pressed={p.zoom === "fit"} onClick={() => p.onZoom("fit")}>Ganze Seite</button>
+        {[50, 75, 100, 125, 150, 200, 300, 400].map(v => <button type="button" key={v}
+          aria-pressed={p.zoom === v / 100} onClick={() => p.onZoom(v / 100)}>{v} %</button>)}
       </Popover>
-      <button type="button" title="Vergrößern" aria-label="Vergrößern" onClick={() => setZoom(p.scale * 1.2)}><Plus /></button>
-      <button type="button" title="Seitenbreite" aria-label="Seitenbreite" onClick={() => p.onZoom("width")}><MoveHorizontal /></button>
       <i />
       {selectTool("select", "Auswählen", <MousePointer2 />)}
       {selectTool("hand", "Verschieben", <Hand />)}

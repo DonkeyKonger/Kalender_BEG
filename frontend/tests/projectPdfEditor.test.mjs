@@ -4,6 +4,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { build } from "esbuild";
+import { pdfZoomShortcut, readPdfZoom, writePdfZoom } from "../src/components/projectPdf/zoom.ts";
 
 const frontendRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 let bundleNumber = 0;
@@ -143,6 +144,71 @@ function encodedSource(meta, body = [37, 80, 68, 70, 45, 49, 46, 55]) {
   const prefix = new TextEncoder().encode(`${JSON.stringify(meta)}\n`);
   return new Uint8Array([...prefix, ...body]);
 }
+
+test("the PDF toolbar has a single zoom dropdown with both adaptive and percentage options", () => {
+  const calls = [];
+  const nodes = elements(PdfToolbar({ tool: "select", mode: "select", prefs: annotations.defaults,
+    scale: 1.25, zoom: 1.25, onZoom: value => calls.push(value) }));
+  const menus = nodes.filter(node => node.props.name === "zoom");
+  assert.equal(menus.length, 1);
+  assert.equal(menus[0].props.content, "125 %");
+  for (const label of ["Verkleinern", "Vergrößern", "Seitenbreite"]) {
+    assert.ok(!nodes.some(node => node.props["aria-label"] === label));
+  }
+  const options = elements(menus[0].props.children);
+  for (const option of options) {
+    option.props.onClick();
+    assert.equal(option.props["aria-pressed"], calls.at(-1) === 1.25);
+  }
+  assert.deepEqual(calls, ["width", "fit", 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4]);
+});
+
+test("PDF zoom is shared across documents per user and preserves fit modes and precise wheel zoom", t => {
+  const previous = globalThis.window;
+  t.after(() => {
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
+  });
+  const stored = new Map();
+  globalThis.window = { localStorage: {
+    getItem: key => stored.get(key) ?? null,
+    setItem: (key, value) => stored.set(key, value),
+  } };
+  assert.equal(readPdfZoom(31), "width");
+  writePdfZoom(31, 1.813);
+  assert.equal(readPdfZoom(41), "width");
+  writePdfZoom(41, "fit");
+  assert.equal(readPdfZoom(31), 1.813);
+  assert.equal(readPdfZoom(41), "fit");
+  writePdfZoom(31, "width");
+  assert.equal(readPdfZoom(31), "width");
+  assert.equal(stored.size, 2);
+  for (const invalid of ["", "NaN", "Infinity", "-1", "0.001", "8.01", "fit-old"]) {
+    stored.set(stored.keys().next().value, invalid);
+    assert.equal(readPdfZoom(31), "width");
+  }
+  globalThis.window = { get localStorage() { throw new Error("storage disabled"); } };
+  assert.doesNotThrow(() => writePdfZoom(31, 2));
+  assert.equal(readPdfZoom(31), "width");
+});
+
+test("PDF zoom shortcuts support Ctrl and Command without interfering with text or other commands", () => {
+  for (const modifier of [{ ctrlKey: true }, { metaKey: true }]) {
+    const zoom = (key, scale = 1) => pdfZoomShortcut({ key, ...modifier }, scale);
+    assert.equal(zoom("+"), 1.2);
+    assert.equal(zoom("="), 1.2);
+    assert.equal(zoom("-", 1.2), 1);
+    assert.equal(zoom("0", 1.83), 1);
+    assert.equal(zoom("+", 7.9), 8);
+    assert.equal(zoom("-", 0.1), 0.1);
+    assert.equal(zoom("s"), undefined);
+  }
+  for (const key of ["+", "-", "=", "0"]) {
+    assert.equal(pdfZoomShortcut({ key }, 1), undefined);
+    assert.equal(pdfZoomShortcut({ key, altKey: true, ctrlKey: true }, 1), undefined);
+    assert.equal(pdfZoomShortcut({ key, metaKey: true, isComposing: true }, 1), undefined);
+  }
+});
 
 test("clicking any active PDF tool returns to the pointer, including the drawing button and menu", () => {
   const tools = {
