@@ -7,7 +7,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
@@ -21,15 +20,18 @@ import type { LoadedPdf, PdfAttachment } from "./pdfAttachments";
 import { OcrTextLayer } from "./OcrTextLayer";
 import { ocrKey, type OcrPage, type OcrTarget } from "./ocrLayout";
 import { MIN_ZOOM, MAX_ZOOM, type PdfZoom } from "./zoom";
+import { clearDetail, rasterScale, watchPdfDetail } from "./pdfDetail";
 import { loadCompatiblePdfJs } from "../../lib/pdfJsCompatibility";
 
 import "./PdfPages.css";
 
 const CSS_PIXELS_PER_PDF_POINT = 96 / 72;
+// Browser selections can round a line box to whole CSS pixels. Use quarter-point
+// precision for the invisible text without allocating a larger bitmap.
+const TEXT_LAYER_SCALE = 4;
 const PAGE_GAP = 16;
 const PAGE_HORIZONTAL_PADDING = 44;
 const PAGE_VERTICAL_PADDING = 32;
-const MAX_CANVAS_PIXELS = 16_000_000;
 
 type PdfJsModule = Awaited<ReturnType<typeof loadCompatiblePdfJs>>;
 
@@ -79,6 +81,17 @@ function useLatest<T>(value: T): RefObject<T> {
   const ref = useRef(value);
   ref.current = value;
   return ref;
+}
+
+function useDeviceScale() {
+  const [ratio, setRatio] = useState(() => window.devicePixelRatio || 1);
+  useEffect(() => {
+    const query = window.matchMedia(`(resolution: ${ratio}dppx)`);
+    const update = () => setRatio(window.devicePixelRatio || 1);
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, [ratio]);
+  return Math.max(1, ratio);
 }
 
 function useElementSize(ref: RefObject<HTMLElement | null>): PageSize {
@@ -145,6 +158,8 @@ type PdfSurfaceProps = {
   pageNumber: number;
   size: PageSize;
   scale: number;
+  deviceScale: number;
+  viewportRef?: RefObject<HTMLDivElement | null>;
   thumbnail: boolean;
   observe: ReturnType<typeof usePageObserver>;
   active?: boolean;
@@ -162,6 +177,8 @@ const PdfSurface = memo(function PdfSurface({
   pageNumber,
   size,
   scale,
+  deviceScale,
+  viewportRef,
   thumbnail,
   observe,
   active = false,
@@ -172,7 +189,10 @@ const PdfSurface = memo(function PdfSurface({
 }: PdfSurfaceProps) {
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const detailRef = useRef<HTMLDivElement | null>(null);
+  const raster = useRef<{ scale: number; task: ReturnType<PDFPageProxy["render"]> } | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
+  const text = useRef<{ cancel: () => void; ready: Promise<unknown> } | null>(null);
   const [renderedRotation, setRenderedRotation] = useState<number | null>(null);
   const numberRef = useLatest(pageNumber);
   const [isNear, setIsNear] = useState(false);
@@ -186,6 +206,23 @@ const PdfSurface = memo(function PdfSurface({
     [pageNumber, registerElement],
   );
 
+  // Zoom steps share the text layer and, above the raster limit, the overview.
+  useEffect(() => {
+    const canvas = canvasRef.current!;
+    const detail = detailRef.current;
+    const container = textLayerRef.current;
+    return () => {
+      raster.current?.task.cancel();
+      raster.current = null;
+      clearDetail(detail);
+      text.current?.cancel();
+      text.current = null;
+      container?.replaceChildren();
+      canvas.width = 0;
+      canvas.height = 0;
+    };
+  }, [isNear, loadedPdf, sourcePage, sheet.rotation]);
+
   useEffect(() => {
     if (!isNear) {
       setRenderedRotation(null);
@@ -197,9 +234,7 @@ const PdfSurface = memo(function PdfSurface({
     if (!canvas || (!thumbnail && !textContainer)) return;
 
     let cancelled = false;
-    let renderTask: ReturnType<PDFPageProxy["render"]> | null = null;
-    let textLayer: { cancel: () => void; render: () => Promise<unknown> } | null = null;
-    setRenderedRotation(null);
+    let stopDetail: (() => void) | undefined;
 
     const render = async () => {
       const page = await loadedPdf.document.getPage(sourcePage);
@@ -212,43 +247,49 @@ const PdfSurface = memo(function PdfSurface({
       });
 
       const viewport = page.getViewport({ scale, rotation: (page.rotate + sheet.rotation) % 360 });
-      const cssPixels = Math.max(1, viewport.width * viewport.height);
-      const deviceScale = Math.max(1, window.devicePixelRatio || 1);
-      const outputScale = Math.min(deviceScale, Math.sqrt(MAX_CANVAS_PIXELS / cssPixels));
-      const pixelScale = Math.min(outputScale, 8192 / Math.max(viewport.width, viewport.height));
-
-      canvas.width = Math.max(1, Math.floor(viewport.width * pixelScale));
-      canvas.height = Math.max(1, Math.floor(viewport.height * pixelScale));
-      const context = canvas.getContext("2d", { alpha: false });
-      if (!context) throw new Error("Canvas konnte nicht initialisiert werden.");
-
-      renderTask = page.render({
-        canvas,
-        canvasContext: context,
-        viewport,
-        transform: pixelScale === 1 ? undefined : [pixelScale, 0, 0, pixelScale, 0, 0],
-        // The API separates only our own annotations. Keep existing PDF appearances visible.
-        annotationMode: loadedPdf.pdfjs.AnnotationMode.ENABLE,
-      });
-
-      let textPromise: Promise<unknown> = Promise.resolve();
-      if (!thumbnail && textContainer) {
-        textContainer.replaceChildren();
-        textLayer = new loadedPdf.pdfjs.TextLayer({
-          container: textContainer,
-          textContentSource: page.streamTextContent({ includeMarkedContent: true }),
-          viewport,
-        });
-        // PDF.js lays selectable text out in the original, unrotated crop box.
-        textContainer.style.setProperty("--total-scale-factor", String(viewport.scale * page.userUnit));
-        const textSize = turnedSize(viewport.width, viewport.height, viewport.rotation);
-        textContainer.style.width = textSize.width + "px";
-        textContainer.style.height = textSize.height + "px";
-        textContainer.style.transform = turnTransform(viewport.width, viewport.height, viewport.rotation) ?? "";
-        textPromise = textLayer.render();
+      const requested = scale * deviceScale;
+      const resolution = rasterScale(baseViewport, requested);
+      // The API separates only our own annotations. Keep existing PDF appearances visible.
+      const annotationMode = loadedPdf.pdfjs.AnnotationMode.ENABLE;
+      if (raster.current?.scale !== resolution) {
+        setRenderedRotation(null);
+        raster.current?.task.cancel();
+        const output = page.getViewport({ scale: resolution, rotation: viewport.rotation });
+        canvas.width = Math.max(1, Math.floor(output.width));
+        canvas.height = Math.max(1, Math.floor(output.height));
+        const context = canvas.getContext("2d", { alpha: false });
+        if (!context) throw new Error("Canvas konnte nicht initialisiert werden.");
+        const task = page.render({ canvas, canvasContext: context, viewport: output, annotationMode });
+        raster.current = { scale: resolution, task };
+      }
+      const renderTask = raster.current.task;
+      if (!thumbnail && resolution < requested && detailRef.current && viewportRef?.current) {
+        stopDetail = watchPdfDetail(detailRef.current, viewportRef.current, page, viewport, deviceScale, annotationMode);
+      } else {
+        clearDetail(detailRef.current);
       }
 
-      await Promise.all([renderTask.promise, textPromise]);
+      if (!thumbnail && textContainer) {
+        if (!text.current) {
+          // Lay out selectable text once in the unrotated crop box. Rebuilding
+          // thousands of spans for each wheel tick stalls large drawing sheets.
+          const textViewport = page.getViewport({ scale: TEXT_LAYER_SCALE });
+          const layer = new loadedPdf.pdfjs.TextLayer({
+            container: textContainer,
+            textContentSource: page.streamTextContent({ includeMarkedContent: true }),
+            viewport: textViewport,
+          });
+          textContainer.style.setProperty("--total-scale-factor", String(TEXT_LAYER_SCALE * page.userUnit));
+          const textSize = turnedSize(textViewport.width, textViewport.height, textViewport.rotation);
+          textContainer.style.width = textSize.width + "px";
+          textContainer.style.height = textSize.height + "px";
+          text.current = { cancel: () => layer.cancel(), ready: layer.render() };
+        }
+        const rotation = turnTransform(viewport.width, viewport.height, viewport.rotation);
+        textContainer.style.transform = `${rotation ?? ""} scale(${scale / TEXT_LAYER_SCALE})`;
+      }
+
+      await Promise.all([renderTask.promise, text.current?.ready]);
       if (!cancelled) setRenderedRotation(viewport.rotation);
     };
 
@@ -259,19 +300,14 @@ const PdfSurface = memo(function PdfSurface({
 
     return () => {
       cancelled = true;
-      renderTask?.cancel();
-      textLayer?.cancel();
-      textContainer?.replaceChildren();
-      canvas.width = 0;
-      canvas.height = 0;
+      stopDetail?.();
     };
-  }, [isNear, loadedPdf, onError, onGeometry, numberRef, sheet.page, sheet.rotation, sourcePage, scale, thumbnail]);
+  }, [isNear, loadedPdf, onError, onGeometry, numberRef, sheet.page, sheet.rotation, sourcePage, scale, thumbnail, deviceScale, viewportRef]);
 
   const style = {
     width: `${size.width * scale}px`,
     height: `${size.height * scale}px`,
-    "--total-scale-factor": String(scale),
-  } as CSSProperties;
+  };
 
   return (
     <div
@@ -284,6 +320,7 @@ const PdfSurface = memo(function PdfSurface({
       style={style}
     >
       <canvas ref={canvasRef} className="pdf-pages__canvas" aria-hidden="true" />
+      {!thumbnail && <div ref={detailRef} className="pdf-pages__detail-layer" aria-hidden="true" />}
       {!thumbnail ? <div ref={textLayerRef} className="textLayer" hidden={!!ocr} /> : null}
       {isNear && ocr && renderedRotation !== null && <OcrTextLayer layer={ocr} rotation={renderedRotation} width={size.width * scale} height={size.height * scale} />}
       {isNear && <Fragment key={sheet.rotation}>
@@ -362,6 +399,7 @@ export function PdfPages({
   const onErrorRef = useLatest(onError);
   const renderOverlayRef = useLatest(renderOverlay);
   const viewportSize = useElementSize(viewportRef);
+  const deviceScale = useDeviceScale();
 
   useEffect(() => {
     let cancelled = false;
@@ -689,6 +727,7 @@ export function PdfPages({
                 pageNumber={pageNumber}
                 size={size}
                 scale={Math.min(104 / size.width, 138 / size.height)}
+                deviceScale={deviceScale}
                 thumbnail
                 observe={observeThumbnail}
                 active={activePage === pageNumber}
@@ -721,6 +760,8 @@ export function PdfPages({
                 pageNumber={index + 1}
                 size={sizes[index]}
                 scale={pageScale}
+                deviceScale={deviceScale}
+                viewportRef={viewportRef}
                 ocr={ocrLayers?.get(ocrKey({ pdf, sourcePage }))}
                 thumbnail={false}
                 observe={observePage}
