@@ -1,10 +1,10 @@
+import type { PDFPageProxy } from "pdfjs-dist";
 import type { Block } from "tesseract.js";
 import type { LoadedPdf } from "./pdfAttachments";
 
 export type OcrTarget = { pdf: LoadedPdf; sourcePage: number };
 export type OcrWord = { text: string; x: number; y: number; width: number; height: number; startsRun?: boolean };
 export type OcrPage = { words: OcrWord[]; width: number; height: number };
-export type OcrAction = "page" | "missing" | "reset" | "cancel";
 export type OcrProgress = { completed: number; total: number };
 
 export function ocrKey({ pdf, sourcePage }: OcrTarget) {
@@ -20,57 +20,52 @@ export function ocrConcurrency(cores: number, memoryGB?: number) {
   return Math.min(cpuLimit, memoryLimit);
 }
 
-// An async generator serializes page acquisition even with concurrent readers.
-// No pending canvases or OCR workers are needed for pages that get skipped.
-export async function* pagesForOcr(
-  pages: OcrTarget[], current: number, missingOnly: boolean,
-  layers: ReadonlyMap<string, OcrPage>, signal: AbortSignal, skipped: () => void,
-) {
-  const first = Math.max(1, Math.min(current, pages.length));
-  const order = [first];
-  if (missingOnly) {
-    for (let i = 1; i <= pages.length; i++) if (i !== first) order.push(i);
-  }
-  for (const number of order) {
-    signal.throwIfAborted();
-    const target = pages[number - 1];
-    if (!target) continue;
-    const key = ocrKey(target);
-    if (missingOnly && layers.has(key)) { skipped(); continue; }
-    const page = await target.pdf.document.getPage(target.sourcePage);
-    signal.throwIfAborted();
-    if (missingOnly) {
-      const content = await page.getTextContent();
-      signal.throwIfAborted();
-      if (content.items.some(item => "str" in item && item.str.trim())) { skipped(); continue; }
-    }
-    yield { page, key };
-  }
+// Native text may be partial or misaligned. Only reuse actual OCR results.
+export function pagesForOcr(pages: OcrTarget[], layers: ReadonlyMap<string, OcrPage>) {
+  return pages.filter(target => !layers.has(ocrKey(target)));
 }
 
-type Scanner = Awaited<ReturnType<typeof import("./pdfOcrEngine").openScanner>>;
+type Scanner = (page: PDFPageProxy) => Promise<OcrPage>;
 
 export async function scanOcrPages(
-  candidates: ReturnType<typeof pagesForOcr>, limit: number, signal: AbortSignal,
+  pages: OcrTarget[], limit: number, signal: AbortSignal,
   open: (signal: AbortSignal) => Promise<Scanner>,
   result: (key: string, layer: OcrPage) => void,
 ) {
-  // Keep the scanner private to its loop: DPI and recognition parameters on a
-  // Tesseract worker must not be changed while it is processing another page.
-  async function consume() {
-    let scan: Scanner | undefined;
-    while (!signal.aborted) {
-      const next = await candidates.next();
-      if (next.done) return;
+  // Only ready scanners request pages. A shared iterator serializes PDF.js
+  // page loads so even a faster second worker always starts with page one.
+  async function* inOrder() {
+    for (const [index, { pdf, sourcePage }] of pages.entries()) {
       signal.throwIfAborted();
-      scan ??= await open(signal);
+      const page = await pdf.document.getPage(sourcePage);
       signal.throwIfAborted();
-      const layer = await scan(next.value.page);
-      signal.throwIfAborted();
-      result(next.value.key, layer);
+      yield { index, page };
     }
   }
-  await Promise.all(Array.from({ length: limit }, consume));
+
+  const queue = inOrder();
+  const ready = new Map<number, OcrPage>();
+  let next = 0;
+  async function consume() {
+    signal.throwIfAborted();
+    const scan = await open(signal);
+    while (!signal.aborted) {
+      const entry = await queue.next();
+      if (entry.done) return;
+      signal.throwIfAborted();
+      const { index, page } = entry.value;
+      const layer = await scan(page);
+      signal.throwIfAborted();
+      // Keep results and progress in document order, including empty pages.
+      ready.set(index, layer);
+      while (ready.has(next)) {
+        signal.throwIfAborted();
+        result(ocrKey(pages[next]), ready.get(next)!);
+        ready.delete(next++);
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(pages.length, limit) }, consume));
 }
 
 export function scanScale(width: number, height: number) {

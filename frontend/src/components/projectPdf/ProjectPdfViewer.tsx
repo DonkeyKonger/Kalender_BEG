@@ -360,11 +360,11 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
         thumbnails={thumbnails} onThumbnails={() => setThumbnails(!thumbnails)} scale={scale} zoom={zoom} onZoom={zoomFromControls}
         measureRatio={measureRatio} onMeasure={ratio => selectTool("measure", ratio)}
         selectedRatio={selected?.kind === "measure" ? selected.ratio : undefined}
-        ocrProgress={ocr.progress} hasOcr={ocr.layers.size > 0} onOcr={action => {
+        ocrProgress={ocr.progress} hasOcr={ocr.layers.size > 0} onCancelOcr={ocr.stop} onOcr={() => {
           if (!canEdit || !navigation.current) return;
           setNotice("");
           setError("");
-          void ocr.run(action, navigation.current.pages, page);
+          void ocr.run(navigation.current.pages);
         }}
         prefs={prefs} onStyle={setStyle} tool={tool} onTool={selectTool}
         mode={edit.draft?.value.kind ?? (selected && isNote(selected) ? "select" : selected?.kind) ?? tool} />

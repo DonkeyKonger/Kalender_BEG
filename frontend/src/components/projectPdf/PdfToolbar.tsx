@@ -7,7 +7,7 @@ import {
 import { inks, markers, type Preferences, type Tool } from "./annotations";
 import type { PdfZoom } from "./zoom";
 import { parsePlanScale, planScales, scaleLabel } from "./measurement";
-import type { OcrAction, OcrProgress } from "./ocrLayout";
+import type { OcrProgress } from "./ocrLayout";
 
 type Props = {
   fileName: string; dirty: boolean; busy: boolean; ready: boolean;
@@ -17,7 +17,7 @@ type Props = {
   thumbnails: boolean; onThumbnails: () => void;
   scale: number; zoom: PdfZoom; onZoom: (zoom: PdfZoom) => void;
   measureRatio: number | null; selectedRatio?: number; onMeasure: (ratio: number) => void;
-  ocrProgress: OcrProgress | null; hasOcr: boolean; onOcr: (action: OcrAction) => void;
+  ocrProgress: OcrProgress | null; hasOcr: boolean; onOcr: () => void; onCancelOcr: () => void;
   tool: Tool; mode: Tool; onTool: (tool: Tool) => void;
   prefs: Preferences; onStyle: (change: Partial<Preferences>) => void;
 };
@@ -183,17 +183,14 @@ export function PdfToolbar(p: Props) {
         {selectTool("erase", "Anmerkung entfernen", <Eraser />)}
         <i />
         {p.ocrProgress ?
-          <button type="button" onClick={() => p.onOcr("cancel")} title="Texterkennung abbrechen" aria-label="Texterkennung abbrechen">
+          <button type="button" onClick={p.onCancelOcr} title="Texterkennung abbrechen" aria-label="Texterkennung abbrechen">
             <LoaderCircle className="pp-spin" /><span role="status">{p.ocrProgress.total === 1
               ? "Text wird erkannt" : `${p.ocrProgress.completed} / ${p.ocrProgress.total} Seiten`}</span><X />
           </button> :
-          <Popover name="ocr" label="Text erkennen" disabled={!p.ready} align="right" active={p.hasOcr}
-            content={<><ScanText /><span className="pp-caption">Text erkennen</span></>}>
-            <button type="button" onClick={() => p.onOcr("page")}>Aktuelle Seite</button>
-            <button type="button" onClick={() => p.onOcr("missing")}>Alle Seiten ohne Text</button>
-            {p.hasOcr && <button type="button" onClick={() => p.onOcr("reset")}>Texterkennung zurücksetzen</button>}
-            <small>Deutsch · lokal im Browser<br />Erkannte Seiten bleiben in diesem Tab zwischengespeichert. Markierungen lassen sich speichern.</small>
-          </Popover>}
+          <button type="button" onClick={p.onOcr} disabled={!p.ready} className={p.hasOcr ? "pp-active" : ""}
+            title="Text im gesamten Dokument erkennen" aria-label="Text erkennen">
+            <ScanText /><span className="pp-caption">Text erkennen</span>
+          </button>}
         <div className="pp-spacer" />
         <div className="pp-options">
           {tool === "measure" && <span className="pp-measure-hint">Strecke ziehen · ⇧ für waagerecht oder senkrecht</span>}

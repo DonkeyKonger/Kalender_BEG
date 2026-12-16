@@ -64,32 +64,34 @@ function documentPages(docId, contents, fetched) {
   return contents.map((_, i) => ({ pdf: { document }, sourcePage: i + 1 }));
 }
 
-test("Bulk OCR prioritizes the active page and skips native and previously scanned text across attachments", async () => {
-  const fetched = [];
-  let skipped = 0;
-  const pages = [...documentPages("base", ["", "Text", ""], fetched), ...documentPages("extra", ["  "], fetched)];
+test("Document OCR runs from the beginning across native text and attachments, reusing cached OCR only", async () => {
+  const fetched = [], results = [];
+  const pages = [...documentPages("base", ["partial text", "Text", ""], fetched), ...documentPages("extra", ["  "], fetched)];
   const cached = new Map([[ocrKey(pages[2]), {}]]);
-  const candidates = pagesForOcr(pages, 4, true, cached, new AbortController().signal, () => skipped++);
+  const candidates = pagesForOcr(pages, cached);
   assert.deepEqual(fetched, []);
-  const selected = [];
-  for await (const { key } of candidates) selected.push(key);
-  assert.deepEqual(selected, ["extra:1", "base:1"]);
-  assert.equal(skipped, 2);
-  assert.deepEqual(fetched, [["extra", 1], ["base", 1], ["base", 2]]);
+  await scanOcrPages(candidates, 2, new AbortController().signal, async () =>
+    async page => ({ words: page.number === 2 ? [] : ["text"] }),
+  (key, layer) => results.push([key, layer.words.length]));
+  assert.deepEqual(fetched, [["base", 1], ["base", 2], ["extra", 1]]);
+  assert.deepEqual(results, [["base:1", 1], ["base:2", 0], ["extra:1", 1]]);
 });
 
-test("Manual OCR can replace a bad text layer, cancellation prevents any further page access", async () => {
+test("An abort discards buffered later pages and stops further page access", async () => {
   const fetched = [];
-  const pages = documentPages("scan", ["misaligned", "", ""], fetched);
+  const pages = documentPages("scan", ["", "", "", ""], fetched);
   const controller = new AbortController();
-  const manual = pagesForOcr(pages, 1, false, new Map(), controller.signal, () => {});
-  assert.equal((await manual.next()).value.key, "scan:1");
-  assert.equal((await manual.next()).done, true);
-  const batch = pagesForOcr(pages, 3, true, new Map(), controller.signal, () => {});
-  assert.equal((await batch.next()).value.key, "scan:3");
-  controller.abort();
-  await assert.rejects(batch.next(), { name: "AbortError" });
-  assert.deepEqual(fetched, [["scan", 1], ["scan", 3]]);
+  let unblock;
+  const wait = new Promise(resolve => { unblock = resolve; });
+  await assert.rejects(scanOcrPages(pages, 2, controller.signal, async () => async page => {
+    if (page.number === 1) await wait;
+    if (page.number === 3) {
+      controller.abort();
+      unblock();
+    }
+    return page.number;
+  }, assert.fail), { name: "AbortError" });
+  assert.deepEqual(fetched, [["scan", 1], ["scan", 2], ["scan", 3]]);
 });
 
 test("OCR concurrency leaves room for the viewer and respects low memory devices", () => {
@@ -103,47 +105,50 @@ test("OCR concurrency leaves room for the viewer and respects low memory devices
   assert.equal(ocrConcurrency(64, 32), 4);
 });
 
-test("Concurrent scanners stay exclusive and return each page under its original key", async () => {
+test("Parallel OCR starts and publishes in page order even when page one finishes last", async () => {
   const fetched = [], result = new Map(), busy = new Set();
   const pages = documentPages("file", Array(9).fill(""), fetched);
   const { signal } = new AbortController();
-  const candidates = pagesForOcr(pages, 7, true, new Map(), signal, () => {});
+  const started = [], finished = [];
   let opened = 0, peak = 0;
   let release;
   const wait = new Promise(resolve => { release = resolve; });
-  await scanOcrPages(candidates, 4, signal, async () => {
+  await scanOcrPages(pages, 4, signal, async () => {
     const id = ++opened;
+    if (id === 1) await new Promise(resolve => setImmediate(resolve));
     return async page => {
+      started.push(page.number);
       assert(!busy.has(id));
       busy.add(id);
       peak = Math.max(peak, busy.size);
       if (busy.size === 4) release();
       await wait;
-      if (page.number === 7) await new Promise(resolve => setImmediate(resolve));
+      if (page.number === 1) await new Promise(resolve => setImmediate(resolve));
+      finished.push(page.number);
       busy.delete(id);
       return page.number;
     };
   }, (key, value) => result.set(key, value));
   assert.equal(peak, 4);
   assert.equal(opened, 4);
-  assert.equal(fetched.length, 9);
-  assert.equal(fetched[0][1], 7);
-  assert.equal([...result.values()].at(-1), 7);
-  for (let i = 1; i <= 9; i++) assert.equal(result.get("file:" + i), i);
+  const order = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+  assert.deepEqual(fetched.map(([, number]) => number), order);
+  assert.deepEqual(started, order);
+  assert.equal(finished.at(-1), 1);
+  assert.deepEqual([...result.entries()], order.map(number => ["file:" + number, number]));
 });
 
-test("Cache hits and selectable pages never start a scanner. Late results after cancellation are discarded", async () => {
+test("Cached pages never start scanners and a partial scan uses only the required workers", async () => {
   const pages = documentPages("doc", ["original", ""], []);
-  const controller = new AbortController();
-  const { signal } = controller;
-  const candidates = pagesForOcr(pages, 1, true, new Map([["doc:2", {}]]), signal, () => {});
-  await scanOcrPages(candidates, 4, signal, assert.fail, assert.fail);
+  const { signal } = new AbortController();
+  const cached = new Map([["doc:1", {}], ["doc:2", {}]]);
+  await scanOcrPages(pagesForOcr(pages, cached), 4, signal, assert.fail, assert.fail);
+  cached.delete("doc:2");
   let opened = 0;
-  const manual = pagesForOcr(pages, 1, false, new Map(), signal, () => {});
-  await assert.rejects(scanOcrPages(manual, 4, signal, async () => {
+  await scanOcrPages(pagesForOcr(pages, cached), 4, signal, async () => {
     opened++;
-    return async () => { controller.abort(); return {}; };
-  }, assert.fail), { name: "AbortError" });
+    return async page => page.number;
+  }, (key, number) => assert.deepEqual([key, number], ["doc:2", 2]));
   assert.equal(opened, 1);
 });
 
