@@ -317,5 +317,5 @@ html:has(.project-pdf-viewer[open]) { overflow: hidden; }
   .pp-tools i { margin: 0 4px; }
 }
 @media (max-width: 980px) {
-  .pp-tools .pp-caption { display: none; }
+  .pp-title .pp-caption, .pp-tools .pp-caption { display: none; }
 }

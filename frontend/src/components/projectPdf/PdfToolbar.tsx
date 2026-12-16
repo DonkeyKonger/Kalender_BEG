@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeft, ArrowUpRight, Bold, Check, ChevronDown, Circle, Eraser, FileText, Hand,
   Highlighter, History, Italic, LoaderCircle, MessageSquare, Minus, MousePointer2,
-  PaintBucket, PanelLeft, Pencil, Redo2, Ruler, Save, ScanText, Slash, Square, Type, Underline, Undo2, X,
+  PaintBucket, PanelLeft, Pencil, Printer, Redo2, Ruler, Save, ScanText, Slash, Square, Type, Underline, Undo2, X,
 } from "lucide-react";
 import { inks, markers, type Preferences, type Tool } from "./annotations";
 import type { PdfZoom } from "./zoom";
@@ -13,6 +13,7 @@ type Props = {
   fileName: string; dirty: boolean; busy: boolean; ready: boolean;
   canUndo: boolean; canRedo: boolean; versionsOpen: boolean; preview: boolean;
   onClose: () => void; onSave: (flatten: boolean) => void; onVersions: () => void;
+  printing: boolean; onPrint: () => void;
   onUndo: () => void; onRedo: () => void;
   thumbnails: boolean; onThumbnails: () => void;
   scale: number; zoom: PdfZoom; onZoom: (zoom: PdfZoom) => void;
@@ -135,9 +136,12 @@ export function PdfToolbar(p: Props) {
       <button type="button" title="Wiederholen" aria-label="Wiederholen" disabled={!p.canRedo} onClick={p.onRedo}><Redo2 /></button>
       <i />
       <button type="button" disabled={!p.ready || p.busy} aria-pressed={p.versionsOpen} onClick={p.onVersions}><History />Verlauf</button>
+      <button type="button" title="Drucken" aria-label="Drucken" disabled={!p.ready || p.busy} onClick={p.onPrint}>
+        {p.printing ? <LoaderCircle className="pp-spin" /> : <Printer />}<span className="pp-caption">Drucken</span>
+      </button>
       <div className="pp-save">
         <button type="button" disabled={!p.ready || !p.dirty || p.busy || p.preview} onClick={() => p.onSave(false)}>
-          {p.busy ? <LoaderCircle className="pp-spin" /> : <Save />}Speichern
+          {p.busy && !p.printing ? <LoaderCircle className="pp-spin" /> : <Save />}Speichern
         </button>
         <Popover name="save-menu" label="Speicheroptionen" content={null} align="right" disabled={!p.ready || p.busy || p.preview}>
           <button type="button" disabled={!p.dirty} onClick={() => p.onSave(false)}>

@@ -4,6 +4,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { build } from "esbuild";
+import { printPdf } from "../src/components/projectPdf/pdfPrint.ts";
 import { pdfZoomShortcut, readPdfZoom, writePdfZoom } from "../src/components/projectPdf/zoom.ts";
 
 const frontendRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -150,6 +151,58 @@ function encodedSource(meta, body = [37, 80, 68, 70, 45, 49, 46, 55]) {
   const prefix = new TextEncoder().encode(`${JSON.stringify(meta)}\n`);
   return new Uint8Array([...prefix, ...body]);
 }
+
+test("Drucken sits beside Speichern and is available for clean files, drafts and version previews", () => {
+  let prints = 0;
+  for (const props of [{}, { dirty: true }, { preview: true }, { ready: false }, { busy: true }]) {
+    const header = elements(PdfToolbar({
+      tool: "select", mode: "select", prefs: annotations.defaults, ready: true, busy: false,
+      onPrint: () => prints++, ...props,
+    })).find(node => node.type === "header");
+    const children = header.props.children.filter(child => child?.props);
+    const save = children.findIndex(node => node.props.className === "pp-save");
+    const print = children[save - 1];
+    assert.equal(print.props["aria-label"], "Drucken");
+    assert.equal(print.props.disabled, props.ready === false || !!props.busy);
+    if (!print.props.disabled) print.props.onClick();
+  }
+  assert.equal(prints, 3);
+});
+
+test("the print frame retains the PDF until afterprint, next interaction, failure or close", async t => {
+  const previousWindow = globalThis.window;
+  globalThis.window = globalThis;
+  t.after(() => {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  });
+  let frame;
+  const dialog = Object.assign(new EventTarget(), { append: child => { frame = child; } });
+  const print = t.mock.fn();
+  const revoke = t.mock.method(URL, "revokeObjectURL");
+  t.mock.method(document, "createElement", tag => {
+    assert.equal(tag, "iframe");
+    return Object.assign(new EventTarget(), {
+      style: {}, setAttribute() {}, remove: t.mock.fn(), contentWindow: Object.assign(new EventTarget(), { print }),
+    });
+  });
+  for (const end of ["afterprint", "pointerdown", "error", "abort"]) {
+    const controller = new AbortController();
+    const job = printPdf(new Blob(["%PDF-"], { type: "application/pdf" }), dialog, controller.signal);
+    if (end === "abort") controller.abort();
+    else frame.dispatchEvent(new Event(end === "error" ? "error" : "load"));
+    if (end === "abort" || end === "error") await assert.rejects(job);
+    else {
+      await job;
+      assert.equal(frame.remove.mock.callCount(), 0);
+      (end === "afterprint" ? frame.contentWindow : dialog).dispatchEvent(new Event(end));
+    }
+    controller.abort();
+    assert.equal(frame.remove.mock.callCount(), 1);
+    assert.equal(revoke.mock.calls.at(-1).arguments[0], frame.src);
+  }
+  assert.equal(print.mock.callCount(), 2);
+});
 
 test("the PDF toolbar has a single zoom dropdown with both adaptive and percentage options", () => {
   const calls = [];
@@ -836,6 +889,40 @@ test("saving appended pages sends ordered binary PDFs, page counts, annotations 
   }
   await client.save("new", annotations, false, { basePages: 6, files: [] });
   assert.equal(calls.at(-1).path, "/sites/7/documents/folders/folder/items/doc/pdf");
+});
+
+test("printing uses a read-only snapshot of the editor or the requested historical file", async () => {
+  const calls = [];
+  globalThis.__projectPdfAuthenticatedFetch = async (path, options) => {
+    calls.push({ path, options });
+    return new Response("%PDF-print", { headers: { "Content-Type": "application/pdf" } });
+  };
+  const client = apiModule.projectPdfApi(7, "folder", "doc");
+  const { signal } = new AbortController();
+  const file = new File(["%PDF-append"], "Plan.pdf", { type: "application/pdf" });
+  const pageLayout = [{ page: 2, rotation: 90 }, { page: 1, rotation: 0 }];
+  const print = await client.printFile("tag", [note()], signal, {
+    basePages: 1, files: [{ file, document: { numPages: 1 } }], pageLayout,
+  });
+  assert.equal(await print.text(), "%PDF-print");
+  await client.printFile("tag", [], signal, undefined, "1/2 ?");
+  const path = "/sites/7/documents/folders/folder/items/doc/pdf/print";
+  assert.deepEqual(calls.map(c => c.path), [path, path + "?version_id=1%2F2%20%3F"]);
+  for (const { options } of calls) {
+    assert.equal(options.method, "POST");
+    assert.equal(options.signal, signal);
+    assert.equal(options.cache, "no-store");
+    assert.equal(options.body.get("metadata").name, "metadata.json");
+  }
+  const [current, version] = calls.map(c => c.options.body);
+  assert.deepEqual(JSON.parse(await current.get("metadata").text()), {
+    etag: "tag", annotations: [note()], flatten: false, page_counts: [1, 1], page_layout: pageLayout,
+  });
+  assert.equal(await current.get("files").text(), "%PDF-append");
+  assert.deepEqual(JSON.parse(await version.get("metadata").text()), { etag: "tag", annotations: [], flatten: false });
+  assert.equal(version.has("files"), false);
+  globalThis.__projectPdfAuthenticatedFetch = async () => new Response("<html>Login</html>");
+  await assert.rejects(client.printFile("tag", [], signal), /Druckfassung/);
 });
 
 test("project PDF API exposes server details and a stable fallback for non-JSON failures", async () => {

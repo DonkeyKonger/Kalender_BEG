@@ -566,6 +566,64 @@ def append_project_folder_pdfs(
     return _save_project_pdf(site_id, folder_key, item_id, payload, current_user, db, uploads)
 
 
+@router.post(
+    "/{site_id}/documents/folders/{folder_key}/items/{item_id}/pdf/print"
+)
+def print_project_folder_pdf(
+    site_id: int,
+    folder_key: str,
+    item_id: str,
+    metadata: UploadFile = File(...),
+    files: list[UploadFile] | None = File(default=None),
+    version_id: str | None = Query(default=None, min_length=1, max_length=512),
+    current_user: User = Depends(CAN_SITES_WRITE),
+    db: Session = Depends(get_db),
+) -> Response:
+    payload = _read_pdf_print_metadata(metadata)
+    uploads = files or []
+    if version_id is not None:
+        if uploads or isinstance(payload, ProjectPdfAppendUpdate):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "Beim Drucken einer früheren PDF-Version sind keine Anhänge erlaubt.",
+            )
+    elif isinstance(payload, ProjectPdfAppendUpdate):
+        _validate_pdf_append_uploads(uploads, payload)
+    elif uploads:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "PDF-Anhänge benötigen passende Seitenzahlen in den Metadaten.",
+        )
+
+    folder = ProjectFolderService(db).get_project_folder_for_site_by_key(
+        site_id, folder_key, current_user
+    )
+    storage = ProjectStorageService()
+    read_arguments = {
+        "drive_id": folder.external_drive_id,
+        "folder_item_id": folder.external_item_id,
+        "item_id": item_id,
+    }
+    if version_id is not None:
+        snapshot = storage.read_pdf_from_folder(**read_arguments, version_id=version_id)
+        content = snapshot["content"]
+    else:
+        snapshot = storage.read_pdf_from_folder(
+            **read_arguments,
+            expected_etag=payload.etag,
+        )
+        content = _render_project_pdf_update(snapshot["content"], payload, uploads)
+    filename = str(snapshot.get("filename") or "Dokument.pdf")
+    return Response(
+        content=content,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f"inline; filename*=UTF-8''{quote(filename, safe='')}",
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
 @router.get(
     "/{site_id}/documents/folders/{folder_key}/items/{item_id}/pdf/versions",
     response_model=list[ProjectPdfVersion],
@@ -759,24 +817,7 @@ def _save_project_pdf(
         item_id=item_id,
         expected_etag=payload.etag,
     )
-    page_layout = (
-        [item.model_dump() for item in payload.page_layout]
-        if payload.page_layout is not None
-        else None
-    )
-    if isinstance(payload, ProjectPdfAppendUpdate):
-        rendered = render_pdf_with_attachments(
-            snapshot["content"],
-            payload.annotations,
-            payload.flatten,
-            _read_pdf_attachments(uploads or []),
-            payload.page_counts,
-            page_layout,
-        )
-    else:
-        rendered = render_pdf(
-            snapshot["content"], payload.annotations, payload.flatten, page_layout
-        )
+    rendered = _render_project_pdf_update(snapshot["content"], payload, uploads or [])
     saved = storage.save_pdf_to_folder(
         drive_id=folder.external_drive_id,
         folder_item_id=folder.external_item_id,
@@ -791,7 +832,57 @@ def _save_project_pdf(
     return ProjectPdfMutationResult.model_validate(saved)
 
 
+def _render_project_pdf_update(
+    content: bytes,
+    payload: ProjectPdfUpdate,
+    uploads: list[UploadFile],
+) -> bytes:
+    page_layout = (
+        [item.model_dump() for item in payload.page_layout]
+        if payload.page_layout is not None
+        else None
+    )
+    if isinstance(payload, ProjectPdfAppendUpdate):
+        return render_pdf_with_attachments(
+            content,
+            payload.annotations,
+            payload.flatten,
+            _read_pdf_attachments(uploads),
+            payload.page_counts,
+            page_layout,
+        )
+    return render_pdf(content, payload.annotations, payload.flatten, page_layout)
+
+
 def _read_pdf_append_metadata(upload: UploadFile) -> ProjectPdfAppendUpdate:
+    raw = _read_pdf_metadata_upload(upload)
+    try:
+        return ProjectPdfAppendUpdate.model_validate_json(raw)
+    except ValidationError as error:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "Die PDF-Metadaten sind ungültig oder unvollständig.",
+        ) from error
+
+
+def _read_pdf_print_metadata(
+    upload: UploadFile,
+) -> ProjectPdfUpdate | ProjectPdfAppendUpdate:
+    raw = _read_pdf_metadata_upload(upload)
+    try:
+        value = json.loads(raw)
+        if not isinstance(value, dict) or value.get("flatten") is not False:
+            raise ValueError("flatten must be the JSON value false")
+        model = ProjectPdfAppendUpdate if "page_counts" in value else ProjectPdfUpdate
+        return model.model_validate(value)
+    except (UnicodeDecodeError, ValueError, ValidationError) as error:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "Die PDF-Druckmetadaten sind ungültig oder unvollständig.",
+        ) from error
+
+
+def _read_pdf_metadata_upload(upload: UploadFile) -> bytes:
     content_type = str(upload.content_type or "").split(";", 1)[0].strip().casefold()
     if upload.filename != "metadata.json" or content_type != "application/json":
         raise HTTPException(
@@ -803,13 +894,7 @@ def _read_pdf_append_metadata(upload: UploadFile) -> ProjectPdfAppendUpdate:
         PDF_APPEND_MAX_METADATA_BYTES,
         "Die PDF-Metadaten überschreiten das Limit von 10 MiB.",
     )
-    try:
-        return ProjectPdfAppendUpdate.model_validate_json(raw)
-    except ValidationError as error:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "Die PDF-Metadaten sind ungültig oder unvollständig.",
-        ) from error
+    return raw
 
 
 def _validate_pdf_append_uploads(

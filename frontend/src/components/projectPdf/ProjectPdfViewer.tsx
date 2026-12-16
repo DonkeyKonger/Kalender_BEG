@@ -3,7 +3,7 @@ import { ChevronDown, ChevronUp, History, LoaderCircle, RotateCcw, X } from "luc
 import { loadCompatiblePdfJs } from "../../lib/pdfJsCompatibility";
 import type { ProjectFolderDocumentItem } from "../../types/site";
 import { defaults, isNote, preferencesFor, selectedTextMarks, type Preferences, type Tool } from "./annotations";
-import { appendPdfs, changeDraft, changePage, editor, finishDraft, historyStep, NOTE_OVERFLOW_MESSAGE, record, remove, replace, type Draft, type PageChange } from "./editor";
+import { appendPdfs, changeDraft, changePage, editor, finishDraft, historyStep, NOTE_OVERFLOW_MESSAGE, record, remove, replace, type Draft, type Editor, type PageChange } from "./editor";
 import { relativeLayout, type PageEntry } from "./pageLayout";
 import { checkAttachments, usePdfAttachments } from "./pdfAttachments";
 import type { OcrTarget } from "./ocrLayout";
@@ -11,6 +11,7 @@ import { usePdfOcr } from "./usePdfOcr";
 import { AnnotationLayer, type Entry } from "./AnnotationLayer";
 import { PdfPages, type PdfPagesNavigation, type PdfPagesProps } from "./PdfPages";
 import { PdfToolbar } from "./PdfToolbar";
+import { printPdf } from "./pdfPrint";
 import { projectPdfApi, type PdfSource, type Version } from "./projectPdfApi";
 import { pdfZoomShortcut, readPdfZoom, writePdfZoom, type PdfZoom } from "./zoom";
 import "./ProjectPdfViewer.css";
@@ -63,7 +64,10 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
   const [preview, setPreview] = useState<{ file: PdfSource; version: Version } | null>(null);
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [versions, setVersions] = useState<Version[] | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [working, setBusy] = useState(false);
+  const [printing, setPrinting] = useState(false);
+  const printRequest = useRef<AbortController | null>(null);
+  const busy = working || printing;
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const ocr = usePdfOcr({ userId, siteId, folderKey, itemId: item.id }, setNotice, setError);
@@ -106,7 +110,10 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
   useEffect(() => {
     const modal = dialog.current!;
     modal.showModal();
-    return () => modal.close();
+    return () => {
+      printRequest.current?.abort();
+      modal.close();
+    };
   }, []);
   useEffect(() => {
     // Closing a popover can put focus on the document body, outside the dialog.
@@ -160,6 +167,11 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
   }, [notice]);
 
   function close() {
+    if (printing) {
+      printRequest.current?.abort();
+      setPrinting(false);
+      return;
+    }
     if (!busy && (!dirty || window.confirm("Ungespeicherte Änderungen am Original verwerfen und PDF schließen?"))) onClose();
   }
 
@@ -254,6 +266,42 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
     };
   });
 
+  function pageChanges(completed: Editor) {
+    const files = completed.attachments.slice(savedAttachments);
+    const basePages = count - files.reduce((total, part) => total + part.document.numPages, 0);
+    const pageLayout = relativeLayout(count, completed.layout, source?.savedLayout);
+    return { basePages, files, pageLayout };
+  }
+
+  async function printDocument() {
+    const modal = dialog.current;
+    if (!source || !modal || !count || busy) return;
+    printRequest.current?.abort();
+    const controller = new AbortController();
+    printRequest.current = controller;
+    const { signal } = controller;
+    setPrinting(true);
+    setError("");
+    setNotice("");
+    setVersionsOpen(false);
+    try {
+      // Snapshot the text being typed without committing it to the undo stack.
+      const current = preview ? null : finishDraft(edit);
+      const file = preview?.file ?? source;
+      const items = current?.items ?? file.annotations;
+      // The loaded bytes already contain all pages of a plain PDF. After a
+      // save the viewer still holds the original bytes and separate attachments.
+      const pdf = !items.length && !current?.layout && !current?.attachments.length
+        ? new Blob([file.data], { type: "application/pdf" })
+        : await api.printFile(file.etag, current?.items ?? [], signal, current ? pageChanges(current) : undefined, preview?.version.id);
+      await printPdf(pdf, modal, signal);
+    } catch (reason) {
+      if (!signal.aborted) setError(errorText(reason));
+    } finally {
+      if (!signal.aborted) setPrinting(false);
+    }
+  }
+
   async function save(flatten: boolean) {
     if (!canEdit || !source || !count) return;
     const completed = complete();
@@ -263,11 +311,8 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
     setNotice("");
     setVersionsOpen(false);
     try {
-      const files = completed.attachments.slice(savedAttachments);
-      const basePages = count - files.reduce((total, part) => total + part.document.numPages, 0);
       const savedPages = navigation.current?.pages;
-      const pageLayout = relativeLayout(count, completed.layout, source.savedLayout);
-      const result = await api.save(source.etag, completed.items, flatten, { basePages, files, pageLayout });
+      const result = await api.save(source.etag, completed.items, flatten, pageChanges(completed));
       if (flatten) {
         setNotice("„" + result.item.name + "“ als feste Kopie gespeichert. Das Original bleibt unverändert.");
       } else {
@@ -336,6 +381,7 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
     const mod = event.ctrlKey || event.metaKey;
     if (key === "escape") {
       event.preventDefault();
+      if (printing) return close();
       if (busy) return;
       if (versionsOpen) setVersionsOpen(false);
       else if (preview) setPreview(null);
@@ -381,14 +427,15 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
       // Canceling the attachment picker also bubbles a cancel event to this dialog.
       if (event.target !== event.currentTarget) return;
       event.preventDefault();
-      if (tool === "measure") selectTool("select");
+      if (printing) close();
+      else if (tool === "measure") selectTool("select");
       else close();
     }}>
     <div inert={busy} className="pp-bars">
       <PdfToolbar fileName={item.name} dirty={dirty} busy={busy} ready={!!source && !!count} preview={!!preview}
         canUndo={canEdit && !edit.draft && !!edit.undo.length} canRedo={canEdit && !edit.draft && !!edit.redo.length}
         onUndo={() => setEdit(historyStep(edit, "undo"))} onRedo={() => setEdit(historyStep(edit, "redo"))}
-        onClose={close} onSave={save} versionsOpen={versionsOpen}
+        onClose={close} onSave={save} printing={printing} onPrint={printDocument} versionsOpen={versionsOpen}
         onVersions={() => {
           if (!complete()) return;
           setVersions(null);
@@ -449,7 +496,8 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
         </button>)}
       </aside>}
       {(error || notice || busy) && <div role={error ? "alert" : "status"} className={"pp-notice" + (error ? " pp-error" : "")}>
-        {busy ? <><LoaderCircle className="pp-spin" />Bitte warten …</> : error || notice}
+        {busy ? <><LoaderCircle className="pp-spin" />{printing ? "Druckansicht wird vorbereitet …" : "Bitte warten …"}</> : error || notice}
+        {printing && <button type="button" onClick={close}>Abbrechen</button>}
         {!busy && <button type="button" aria-label="Hinweis schließen" onClick={() => { setError(""); setNotice(""); }}><X /></button>}
       </div>}
     </div>

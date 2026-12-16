@@ -15,6 +15,7 @@ from app.models.enums import UserRole
 
 
 PDF_APPEND_URL = "/sites/7/documents/folders/dokumentation/items/pdf-1/pdf/append"
+PDF_PRINT_URL = "/sites/7/documents/folders/dokumentation/items/pdf-1/pdf/print"
 
 
 def test_pdf_append_route_runs_sync_work_in_fastapi_threadpool():
@@ -44,11 +45,36 @@ def append_parts(
     if raw_metadata is None:
         raw_metadata = json.dumps(metadata or append_metadata()).encode("utf-8")
     parts = [("metadata", (metadata_name, raw_metadata, metadata_type))]
-    for filename, content, content_type in attachments or [
-        ("Anhang.pdf", b"%PDF-attachment", "application/pdf")
-    ]:
+    uploads = (
+        [("Anhang.pdf", b"%PDF-attachment", "application/pdf")]
+        if attachments is None
+        else attachments
+    )
+    for filename, content, content_type in uploads:
         parts.append(("files", (filename, content, content_type)))
     return parts
+
+
+def print_metadata(**overrides):
+    value = {
+        "etag": '"current"',
+        "annotations": [],
+        "flatten": False,
+    }
+    value.update(overrides)
+    return value
+
+
+def printable_annotation(**overrides):
+    value = {
+        "page": 1,
+        "kind": "line",
+        "color": "#008844",
+        "strokeWidth": 2.0,
+        "points": [{"x": 10.0, "y": 20.0}, {"x": 80.0, "y": 100.0}],
+    }
+    value.update(overrides)
+    return value
 
 
 def blank_pdf(page_count):
@@ -392,6 +418,141 @@ def test_pdf_append_passes_page_layout_after_attachments_and_counts(monkeypatch)
         (UserRole.MONTEUR, ["sites"], 403),
     ],
 )
+def test_pdf_print_requires_office_site_write_access(
+    monkeypatch, role, permissions, expected
+):
+    client, storage, folder_calls, _commits, _invalidations = route_client(
+        monkeypatch, role, permissions
+    )
+    monkeypatch.setattr(sites, "render_pdf", lambda *_args: b"%PDF-print")
+
+    response = client.post(
+        PDF_PRINT_URL,
+        files=append_parts(metadata=print_metadata(), attachments=[]),
+    )
+
+    assert response.status_code == expected
+    if expected == 200:
+        assert folder_calls == [(7, "dokumentation", role)]
+        assert [call[0] for call in storage.calls] == ["read"]
+    else:
+        assert folder_calls == []
+        assert storage.calls == []
+
+
+def test_pdf_print_historical_version_returns_exact_bytes_without_rendering(monkeypatch):
+    historical = sites.render_pdf(blank_pdf(1), [printable_annotation()], False)
+
+    class HistoricalStorage(RouteStorage):
+        def read_pdf_from_folder(self, **kwargs):
+            self.calls.append(("read", kwargs))
+            return {
+                "content": historical if kwargs.get("version_id") else self.content,
+                "etag": '"current"',
+                "filename": "Plan.pdf",
+            }
+
+    storage = HistoricalStorage()
+    client, storage, _folders, commits, invalidations = route_client(
+        monkeypatch, UserRole.PROJECT_MANAGER, [], storage
+    )
+    monkeypatch.setattr(
+        sites,
+        "render_pdf",
+        lambda *_args: pytest.fail("Historische PDFs dürfen nicht neu gerendert werden."),
+    )
+
+    response = client.post(
+        f"{PDF_PRINT_URL}?version_id=1.0",
+        files=append_parts(
+            metadata=print_metadata(
+                annotations=[{"kind": "line"}],
+                page_layout=[{"page": 1, "rotation": 90}],
+            ),
+            attachments=[],
+        ),
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.content == historical
+    historical_stamp = PdfReader(BytesIO(response.content)).pages[0]["/Annots"][0].get_object()
+    assert historical_stamp["/F"] & 4
+    assert response.headers["cache-control"] == "private, no-store"
+    assert storage.calls[0][1]["version_id"] == "1.0"
+    assert "expected_etag" not in storage.calls[0][1]
+    assert commits == []
+    assert invalidations == []
+
+
+@pytest.mark.parametrize(
+    ("parts", "expected", "detail"),
+    [
+        (
+            append_parts(attachments=[], metadata_bytes=b"{kaputt"),
+            422,
+            "Druckmetadaten",
+        ),
+        (
+            append_parts(
+                metadata={"etag": '"current"', "annotations": []}, attachments=[]
+            ),
+            422,
+            "Druckmetadaten",
+        ),
+        (
+            append_parts(metadata=print_metadata(flatten=True), attachments=[]),
+            422,
+            "Druckmetadaten",
+        ),
+        (
+            append_parts(metadata=print_metadata(flatten="false"), attachments=[]),
+            422,
+            "Druckmetadaten",
+        ),
+        (
+            append_parts(metadata=print_metadata(unexpected=True), attachments=[]),
+            422,
+            "Druckmetadaten",
+        ),
+        (
+            append_parts(metadata=print_metadata(page_counts=[1, 1]), attachments=[]),
+            422,
+            "Mindestens eine PDF-Datei",
+        ),
+        (
+            append_parts(
+                metadata=print_metadata(),
+                attachments=[("Anhang.pdf", b"%PDF-attachment", "application/pdf")]
+            ),
+            422,
+            "Seitenzahlen",
+        ),
+    ],
+)
+def test_pdf_print_rejects_invalid_multipart_contract(
+    monkeypatch, parts, expected, detail
+):
+    client, storage, _folders, _commits, _invalidations = route_client(
+        monkeypatch, UserRole.OFFICE, ["sites"]
+    )
+
+    response = client.post(PDF_PRINT_URL, files=parts)
+
+    assert response.status_code == expected
+    assert detail in response.json()["detail"]
+    assert storage.calls == []
+
+
+@pytest.mark.parametrize(
+    "role,permissions,expected",
+    [
+        (UserRole.ADMIN, [], 200),
+        (UserRole.PROJECT_MANAGER, [], 200),
+        (UserRole.OFFICE, ["sites"], 200),
+        (UserRole.OFFICE, ["calendar"], 403),
+        (UserRole.MONTEUR, ["sites"], 403),
+    ],
+)
 def test_pdf_append_requires_office_site_write_access(
     monkeypatch, role, permissions, expected
 ):
@@ -645,6 +806,73 @@ def test_real_editor_round_trip_is_exposed_in_binary_api_body(monkeypatch):
     }
     assert base_pdf.startswith(b"%PDF-")
     assert b"/BEGProducer" not in base_pdf
+
+
+def test_real_pdf_print_marks_beg_stamps_printable_without_persisting(monkeypatch):
+    original = blank_pdf(1)
+    storage = RouteStorage(original)
+    client, storage, _folders, commits, invalidations = route_client(
+        monkeypatch, UserRole.OFFICE, ["sites"], storage, stub_split=False
+    )
+    annotation = printable_annotation(kind="rectangle", color="#ff0000")
+
+    response = client.post(
+        PDF_PRINT_URL,
+        files=append_parts(
+            metadata=print_metadata(annotations=[annotation]), attachments=[]
+        ),
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "application/pdf"
+    assert response.headers["content-disposition"] == "inline; filename*=UTF-8''Plan.pdf"
+    assert response.headers["cache-control"] == "private, no-store"
+    page = PdfReader(BytesIO(response.content)).pages[0]
+    stamp = page["/Annots"][0].get_object()
+    assert stamp["/Subtype"] == "/Stamp"
+    assert stamp["/F"] & 4
+    assert stamp["/AP"]["/N"].get_object().get_data()
+    assert storage.content == original
+    assert [call[0] for call in storage.calls] == ["read"]
+    assert storage.calls[0][1]["expected_etag"] == '"current"'
+    assert commits == []
+    assert invalidations == []
+
+
+def test_real_pdf_print_reorders_rotates_and_appends_without_persisting(monkeypatch):
+    original = blank_pdf(1)
+    storage = RouteStorage(original)
+    client, storage, _folders, commits, invalidations = route_client(
+        monkeypatch, UserRole.PROJECT_MANAGER, [], storage, stub_split=False
+    )
+    annotation = printable_annotation(viewRotation=90)
+    page_layout = [
+        {"page": 2, "rotation": 90},
+        {"page": 1, "rotation": 180},
+    ]
+
+    response = client.post(
+        PDF_PRINT_URL,
+        files=append_parts(
+            metadata=print_metadata(
+                annotations=[annotation],
+                page_counts=[1, 1],
+                page_layout=page_layout,
+            ),
+            attachments=[("Anhang.pdf", blank_pdf(1), "application/pdf")],
+        ),
+    )
+
+    assert response.status_code == 200, response.text
+    reader = PdfReader(BytesIO(response.content))
+    assert len(reader.pages) == 2
+    assert [int(page.get("/Rotate", 0)) % 360 for page in reader.pages] == [90, 180]
+    stamp = reader.pages[0]["/Annots"][0].get_object()
+    assert stamp["/F"] & 4
+    assert storage.content == original
+    assert [call[0] for call in storage.calls] == ["read"]
+    assert commits == []
+    assert invalidations == []
 
 
 def test_real_editor_append_route_combines_pages_and_continuous_annotations(monkeypatch):
