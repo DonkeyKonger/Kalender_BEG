@@ -86,10 +86,27 @@ class ProjectFolderFileCount(BaseModel):
     refreshing: bool = False
 
 
+class ProjectPdfPageLayoutItem(BaseModel):
+    page: int = Field(strict=True, ge=1)
+    rotation: int = Field(strict=True)
+
+    model_config = {"extra": "forbid"}
+
+    @field_validator("rotation")
+    @classmethod
+    def validate_rotation(cls, value: int) -> int:
+        if value not in {0, 90, 180, 270}:
+            raise ValueError("Drehung muss 0, 90, 180 oder 270 Grad sein.")
+        return value
+
+
 class ProjectPdfUpdate(BaseModel):
     etag: str = Field(min_length=1, max_length=512)
     annotations: list[dict[str, Any]]
     flatten: bool = False
+    page_layout: list[ProjectPdfPageLayoutItem] | None = Field(default=None, min_length=1)
+
+    model_config = {"extra": "forbid"}
 
 
 class ProjectPdfAppendUpdate(ProjectPdfUpdate):

@@ -1,7 +1,8 @@
-// All geometry is in the rotated, cropped PDF.js viewport at scale 1, never screen pixels.
+// Geometry stays in the cropped PDF.js viewport in which an annotation was
+// created. viewRotation maps it to the currently visible page orientation.
 export type Point = { x: number; y: number };
 export type Box = Point & { width: number; height: number };
-type Base = { page: number; color: string };
+type Base = { page: number; color: string; viewRotation?: number };
 export type Mark = Base & { kind: "highlight"; rects: Box[] };
 export type Measurement = Base & {
   kind: "measure"; ratio: number; points: Point[];

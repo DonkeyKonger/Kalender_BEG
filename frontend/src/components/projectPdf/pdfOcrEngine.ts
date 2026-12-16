@@ -16,10 +16,10 @@ export async function openScanner(signal: AbortSignal) {
   if (signal.aborted) close();
   signal.throwIfAborted();
   signal.addEventListener("abort", close, { once: true });
-  return async (page: PDFPageProxy) => {
+  return async (page: PDFPageProxy, rotation = 0) => {
     const size = page.getViewport({ scale: 1 });
     const scale = scanScale(size.width, size.height);
-    const viewport = page.getViewport({ scale });
+    const viewport = page.getViewport({ scale, rotation: (page.rotate + rotation) % 360 });
     const canvas = document.createElement("canvas");
     canvas.width = Math.ceil(viewport.width);
     canvas.height = Math.ceil(viewport.height);
@@ -40,7 +40,9 @@ export async function openScanner(signal: AbortSignal) {
       }), aborted]);
       signal.throwIfAborted();
       const { data } = await Promise.race([worker.recognize(canvas, {}, { blocks: true, text: false }), aborted]);
-      return layoutWords(data.blocks ?? [], viewport.width, viewport.height);
+      // Absolute rotation lets cached OCR follow the same sheet even after
+      // the new order and rotation have been written into the PDF.
+      return { ...layoutWords(data.blocks ?? [], viewport.width, viewport.height), rasterRotation: viewport.rotation };
     } finally {
       signal.removeEventListener("abort", cancel);
       canvas.width = canvas.height = 0;

@@ -80,12 +80,15 @@ const measurement = await importBundle("src/components/projectPdf/measurement.ts
 const editorModule = await importBundle("src/components/projectPdf/editor.ts");
 const apiModule = await importBundle("src/components/projectPdf/projectPdfApi.ts", [apiMockPlugin]);
 const { PdfToolbar } = await importBundle("src/components/projectPdf/PdfToolbar.tsx");
-const { AnnotationLayer } = await importBundle("src/components/projectPdf/AnnotationLayer.tsx", [{
+const eventTestPlugin = {
   name: "annotation-event-test",
   setup(builder) {
+    builder.onResolve({ filter: /^lucide-react$/ }, () => ({ path: "icons", namespace: "icons" }));
+    builder.onLoad({ filter: /.*/, namespace: "icons" }, () => ({ contents: 'export const Plus="plus", RotateCw="rotate";' }));
     builder.onResolve({ filter: /^react(\/jsx-runtime)?$/ }, () => ({ path: "react", namespace: "layer" }));
     builder.onLoad({ filter: /.*/, namespace: "layer" }, () => ({
       contents: `
+        export const useEffect = () => {};
         export const useRef = current => ({ current });
         export const useState = value => [value, () => {}];
         export const Fragment = "fragment";
@@ -94,7 +97,9 @@ const { AnnotationLayer } = await importBundle("src/components/projectPdf/Annota
       `,
     }));
   },
-}]);
+};
+const { AnnotationLayer } = await importBundle("src/components/projectPdf/AnnotationLayer.tsx", [eventTestPlugin]);
+const { PageRail } = await importBundle("src/components/projectPdf/PageRail.tsx", [eventTestPlugin]);
 
 function elements(node) {
   if (Array.isArray(node)) return node.flatMap(elements);
@@ -791,4 +796,126 @@ test("project PDF API exposes server details and a stable fallback for non-JSON 
     assert.equal(error.detail, "Die PDF-Anfrage ist fehlgeschlagen.");
     return true;
   });
+});
+
+test("moving a sheet remaps affected annotations in one reversible step", () => {
+  const { editor, changePage, historyStep } = editorModule;
+  const initial = editor([1, 2, 3, 4].map(page => note({ page, text: "Sheet " + page })));
+  const moved = changePage(initial, 4, { kind: "move", from: 3, to: 1 });
+  assert.deepEqual(moved.layout.map(entry => entry.page), [3, 1, 2, 4]);
+  assert.deepEqual(moved.items.map(item => item.page), [2, 3, 1, 4]);
+  assert.strictEqual(moved.items[3], initial.items[3]);
+  assert.strictEqual(changePage(moved, 4, { kind: "move", from: 1, to: 1 }), moved);
+  assert.strictEqual(changePage(moved, 4, { kind: "move", from: 1, to: 5 }), moved);
+  const back = historyStep(moved, "undo");
+  assert.strictEqual(back.items, initial.items);
+  assert.equal(back.layout, undefined);
+  assert.strictEqual(historyStep(back, "redo").layout, moved.layout);
+  assert.deepEqual(changePage(moved, 4, { kind: "move", from: 1, to: 3 }).items, initial.items);
+});
+
+test("rotations preserve the creation frame for old, new and previously rotated notes", () => {
+  const { editor, changePage, record, historyStep } = editorModule;
+  const initial = editor([note(), note({ viewRotation: 270 }), note({ page: 2 })]);
+  const rotate = state => changePage(state, 2, { kind: "rotate", page: 1 });
+  const first = rotate(initial);
+  assert.deepEqual(first.items.map(item => item.viewRotation), [90, undefined, undefined]);
+  assert.strictEqual(first.items[0].box, initial.items[0].box);
+  const annotated = record(first, [...first.items, note({ text: "added after rotating" })]);
+  assert.strictEqual(annotated.layout, first.layout);
+  const fourth = rotate(rotate(rotate(annotated)));
+  assert.deepEqual(fourth.layout.map(entry => entry.rotation), [0, 0]);
+  assert.deepEqual(fourth.items.slice(0, 3), initial.items);
+  assert.equal(fourth.items[3].viewRotation, 270);
+  assert.equal(historyStep(fourth, "undo").layout[0].rotation, 270);
+});
+
+test("subsequent saves reference the saved PDF, including undo and interleaved appended pages", async () => {
+  const { relativeLayout } = await importBundle("src/components/projectPdf/pageLayout.ts");
+  const { editor, changePage, appendPdfs } = editorModule;
+  const reordered = changePage(editor([]), 2, { kind: "move", from: 1, to: 2 });
+  const saved = changePage(reordered, 2, { kind: "rotate", page: 2 });
+  assert.deepEqual(relativeLayout(2, saved.layout), [{ page: 2, rotation: 0 }, { page: 1, rotation: 90 }]);
+  assert.equal(relativeLayout(2, saved.layout, saved.layout), undefined);
+  assert.deepEqual(relativeLayout(2, undefined, saved.layout), [{ page: 2, rotation: 270 }, { page: 1, rotation: 0 }]);
+  const extended = appendPdfs(saved, [{ document: { numPages: 2 } }]);
+  assert.equal(relativeLayout(4, extended.layout, saved.layout), undefined);
+  const moved = changePage(extended, 4, { kind: "move", from: 4, to: 2 });
+  const result = changePage(moved, 4, { kind: "rotate", page: 3 });
+  assert.deepEqual(relativeLayout(4, result.layout, saved.layout), [
+    { page: 1, rotation: 0 }, { page: 4, rotation: 0 },
+    { page: 2, rotation: 90 }, { page: 3, rotation: 0 },
+  ]);
+});
+
+test("quarter turns round-trip non-square page coordinates for artwork, text and pointer input", async () => {
+  const { turnedSize, turnStyle, unturnPoint } = await importBundle("src/components/projectPdf/pageLayout.ts");
+  for (const [rotation, x, y] of [[0, 55, 197], [90, 603, 55], [180, 445, 603], [270, 197, 445]]) {
+    const { width, height } = turnedSize(500, 800, rotation);
+    const style = turnStyle(width, height, rotation);
+    assert.deepEqual([style.width, style.height], [500, 800]);
+    const [a, b, c, d, tx, ty] = style.transform
+      ? style.transform.slice(7, -1).split(",").map(Number) : [1, 0, 0, 1, 0, 0];
+    assert.deepEqual([55 * a + 197 * c + tx, 55 * b + 197 * d + ty], [x, y]);
+    assert.deepEqual(unturnPoint({ x, y }, width, height, rotation), { x: 55, y: 197 });
+  }
+});
+
+test("ordinary saves, fixed copies and multipart saves send page_layout alongside final annotations", async () => {
+  const calls = [];
+  globalThis.__projectPdfAuthenticatedFetch = async (_, { body }) => {
+    calls.push(JSON.parse(body instanceof FormData ? await body.get("metadata").text() : body));
+    return jsonResponse({ etag: "new", item: { id: "doc" } });
+  };
+  const client = apiModule.projectPdfApi(7, "folder", "doc");
+  const pageLayout = [{ page: 2, rotation: 0 }, { page: 1, rotation: 90 }];
+  const items = [note({ page: 2, viewRotation: 90 })];
+  const attachment = { file: new File(["%PDF-"], "new.pdf"), document: { numPages: 1 } };
+  for (const files of [[], [attachment]]) for (const flatten of [true, false]) {
+    await client.save("tag", items, flatten, { basePages: 2 - files.length, files, pageLayout });
+    assert.deepEqual(calls.at(-1), {
+      etag: "tag", annotations: items, flatten, page_layout: pageLayout, ...(files.length && { page_counts: [1, 1] }),
+    });
+  }
+});
+
+test("the sidebar distinguishes page moves, rotation, read-only previews and external PDF drops", () => {
+  const calls = [];
+  const props = {
+    railRef: { current: null }, pageCount: 4, activePage: 1, pageKey: n => n, renderThumbnail: () => null,
+    onMove: (from, to) => calls.push(["move", from, to]), onAppend: files => calls.push(["append", ...files]),
+    onRotate: page => calls.push(["rotate", page]),
+  };
+  const nodes = elements(PageRail(props));
+  const buttons = nodes.filter(node => node.props["data-page-number"]);
+  const rotate = nodes.filter(node => node.props.className === "pdf-pages__thumbnail-rotate");
+  assert.equal(rotate.length, 4);
+  rotate[1].props.onClick();
+  const dataTransfer = { types: [], setData(type) { this.types = [type]; } };
+  const rail = { contains: () => true, getBoundingClientRect: () => ({ left: 0, width: 140 }) };
+  const event = { preventDefault() {}, stopPropagation() {}, currentTarget: rail, dataTransfer };
+  function drop(from, target, clientY) {
+    globalThis.document.elementFromPoint = () => ({ closest: () => ({
+      dataset: { pageRailItem: String(target) }, getBoundingClientRect: () => ({ top: 0, height: 100 }),
+    }) });
+    buttons[from - 1].props.onDragStart(event);
+    nodes[0].props.onDrop({ ...event, clientY });
+  }
+  try {
+    drop(1, 4, 50);
+    drop(4, 1, 50);
+    drop(1, 4, 5);
+    drop(4, 1, 95);
+    drop(3, 3, 50);
+    nodes[0].props.onDrop({ ...event, dataTransfer: { types: ["Files"], files: ["sample.pdf"] } });
+  } finally {
+    delete globalThis.document.elementFromPoint;
+  }
+  assert.deepEqual(calls, [
+    ["rotate", 2], ["move", 1, 4], ["move", 4, 1], ["move", 1, 3], ["move", 4, 2], ["append", "sample.pdf"],
+  ]);
+  const preview = elements(PageRail({ ...props, onMove: undefined, onRotate: undefined, onAppend: undefined }));
+  assert.ok(!preview.some(node => node.props.draggable || node.props.className === "pdf-pages__thumbnail-rotate"));
+  const busy = elements(PageRail({ ...props, busy: true }));
+  assert.ok(!busy.some(node => node.props.draggable || (node.props.className === "pdf-pages__thumbnail-rotate" && !node.props.disabled)));
 });

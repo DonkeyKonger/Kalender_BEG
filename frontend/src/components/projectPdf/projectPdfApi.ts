@@ -1,6 +1,7 @@
 import { ApiError, authenticatedFetch } from "../../lib/api";
 import type { ProjectFolderDocumentItem } from "../../types/site";
 import type { Annotation } from "./annotations";
+import type { PageEntry } from "./pageLayout";
 import type { PdfAttachment } from "./pdfAttachments";
 
 export type PdfSource = { data: Uint8Array; etag: string; annotations: Annotation[] };
@@ -41,8 +42,8 @@ export function projectPdfApi(siteId: number, folderKey: string, itemId: string)
       return decodeSource(new Uint8Array(await response.arrayBuffer()));
     },
     async save(etag: string, annotations: Annotation[], flatten: boolean,
-      additions?: { basePages: number; files: PdfAttachment[] }): Promise<Saved> {
-      const payload = { etag, annotations, flatten };
+      additions?: { basePages: number; files: PdfAttachment[]; pageLayout?: PageEntry[] }): Promise<Saved> {
+      const payload = { etag, annotations, flatten, page_layout: additions?.pageLayout };
       if (!additions?.files.length) return (await send(base, "PUT", undefined, payload)).json();
 
       const page_counts = [additions.basePages, ...additions.files.map(part => part.document.numPages)];

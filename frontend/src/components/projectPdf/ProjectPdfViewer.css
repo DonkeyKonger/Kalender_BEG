@@ -259,6 +259,7 @@ html:has(.project-pdf-viewer[open]) { overflow: hidden; }
 .pp-annotations[data-mode=measure] .pp-artwork { z-index: 3; pointer-events: none; }
 .pp-annotations[data-mode=measure] g[data-kind=measure] { pointer-events: visiblePainted; cursor: pointer; }
 .pp-annotations:is([data-mode=select], [data-mode=measure]) .pp-measure-label { cursor: ns-resize; }
+.pp-annotations:is([data-mode=select], [data-mode=measure]) [data-sideways=true] .pp-measure-label { cursor: ew-resize; }
 /* Once a start point is set, the next click must also work over an existing line. */
 .pp-annotations > .pp-measure-input[data-drawing=true] { z-index: 4; }
 .pp-annotations[data-mode=erase] g[data-annotation] { cursor: pointer; }
@@ -283,7 +284,17 @@ html:has(.project-pdf-viewer[open]) { overflow: hidden; }
   background: transparent;
   letter-spacing: normal;
 }
-.pp-annotations > .pp-edit-frame { z-index: 3; pointer-events: none; outline: none; }
+.pp-edit-turned { z-index: 3; pointer-events: none; }
+.pp-edit-turned > .pp-edit-frame {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 3;
+  pointer-events: none;
+  outline: none;
+}
 .pp-note-edge { cursor: move; }
 .pp-edit-frame:focus-visible .pp-note-edge { stroke: #0964b8; stroke-width: 2; }
 .pp-handle {

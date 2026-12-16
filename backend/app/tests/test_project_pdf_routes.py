@@ -162,14 +162,17 @@ def test_pdf_update_passes_current_bytes_annotations_etag_and_flatten_mode(
     monkeypatch.setattr(
         sites,
         "render_pdf",
-        lambda data, annotations, mode: rendered.append((data, annotations, mode)) or b"%PDF-rendered",
+        lambda data, annotations, mode, page_layout: rendered.append(
+            (data, annotations, mode, page_layout)
+        )
+        or b"%PDF-rendered",
     )
     response = client.put(
         "/sites/7/documents/folders/dokumentation/items/pdf-1/pdf",
         json={"etag": '"current"', "annotations": [{"type": "ink"}], "flatten": flatten},
     )
     assert response.status_code == 200
-    assert rendered == [(b"%PDF-annotated", [{"type": "ink"}], flatten)]
+    assert rendered == [(b"%PDF-annotated", [{"type": "ink"}], flatten, None)]
     assert storage.calls == [
         (
             "read",
@@ -197,6 +200,85 @@ def test_pdf_update_passes_current_bytes_annotations_etag_and_flatten_mode(
     assert response.json()["item"]["id"] == ("copy-1" if flatten else "pdf-1")
 
 
+def test_pdf_update_passes_strict_page_layout_and_annotation_view_rotation(monkeypatch):
+    rendered = []
+    client, _storage, _folders, _commits, _invalidations = route_client(
+        monkeypatch, UserRole.OFFICE, ["sites"]
+    )
+    monkeypatch.setattr(
+        sites,
+        "render_pdf",
+        lambda data, annotations, flatten, page_layout: rendered.append(
+            (data, annotations, flatten, page_layout)
+        )
+        or b"%PDF-rendered",
+    )
+    annotation = {"kind": "line", "page": 2, "viewRotation": 270}
+    layout = [
+        {"page": 3, "rotation": 90},
+        {"page": 1, "rotation": 270},
+        {"page": 2, "rotation": 0},
+    ]
+    response = client.put(
+        "/sites/7/documents/folders/dokumentation/items/pdf-1/pdf",
+        json={
+            "etag": '"current"',
+            "annotations": [annotation],
+            "flatten": False,
+            "page_layout": layout,
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert rendered == [(b"%PDF-annotated", [annotation], False, layout)]
+
+
+@pytest.mark.parametrize(
+    "page_layout",
+    [
+        [],
+        [{"page": "1", "rotation": 0}],
+        [{"page": True, "rotation": 0}],
+        [{"page": 1, "rotation": "90"}],
+        [{"page": 1, "rotation": False}],
+        [{"page": 1, "rotation": 45}],
+        [{"page": 1, "rotation": 90, "unexpected": True}],
+    ],
+)
+def test_pdf_update_rejects_invalid_page_layout(monkeypatch, page_layout):
+    client, storage, _folders, _commits, _invalidations = route_client(
+        monkeypatch, UserRole.PROJECT_MANAGER, []
+    )
+    response = client.put(
+        "/sites/7/documents/folders/dokumentation/items/pdf-1/pdf",
+        json={
+            "etag": '"current"',
+            "annotations": [],
+            "flatten": False,
+            "page_layout": page_layout,
+        },
+    )
+    assert response.status_code == 422
+    assert storage.calls == []
+
+
+def test_pdf_update_rejects_unknown_top_level_fields(monkeypatch):
+    client, storage, _folders, _commits, _invalidations = route_client(
+        monkeypatch, UserRole.OFFICE, ["sites"]
+    )
+    response = client.put(
+        "/sites/7/documents/folders/dokumentation/items/pdf-1/pdf",
+        json={
+            "etag": '"current"',
+            "annotations": [],
+            "flatten": False,
+            "page_layout": None,
+            "unexpected": True,
+        },
+    )
+    assert response.status_code == 422
+    assert storage.calls == []
+
+
 @pytest.mark.parametrize("flatten", [False, True])
 def test_pdf_append_uses_editor_and_existing_etag_storage_flow(monkeypatch, flatten):
     rendered = []
@@ -206,8 +288,8 @@ def test_pdf_append_uses_editor_and_existing_etag_storage_flow(monkeypatch, flat
     monkeypatch.setattr(
         sites,
         "render_pdf_with_attachments",
-        lambda data, annotations, mode, attachments, page_counts: rendered.append(
-            (data, annotations, mode, attachments, page_counts)
+        lambda data, annotations, mode, attachments, page_counts, page_layout: rendered.append(
+            (data, annotations, mode, attachments, page_counts, page_layout)
         )
         or b"%PDF-combined",
         raising=False,
@@ -231,6 +313,7 @@ def test_pdf_append_uses_editor_and_existing_etag_storage_flow(monkeypatch, flat
             flatten,
             [b"%PDF-first", b"%PDF-second"],
             [3, 1, 2],
+            None,
         )
     ]
     assert storage.calls == [
@@ -257,6 +340,46 @@ def test_pdf_append_uses_editor_and_existing_etag_storage_flow(monkeypatch, flat
     ]
     assert commits == ([True] if flatten else [])
     assert invalidations == ([7] if flatten else [])
+
+
+def test_pdf_append_passes_page_layout_after_attachments_and_counts(monkeypatch):
+    rendered = []
+    client, _storage, _folders, _commits, _invalidations = route_client(
+        monkeypatch, UserRole.PROJECT_MANAGER, []
+    )
+    monkeypatch.setattr(
+        sites,
+        "render_pdf_with_attachments",
+        lambda data, annotations, flatten, attachments, page_counts, page_layout: rendered.append(
+            (data, annotations, flatten, attachments, page_counts, page_layout)
+        )
+        or b"%PDF-combined",
+    )
+    annotation = {"kind": "line", "page": 2, "viewRotation": 90}
+    layout = [
+        {"page": 2, "rotation": 90},
+        {"page": 1, "rotation": 180},
+    ]
+    response = client.put(
+        PDF_APPEND_URL,
+        files=append_parts(
+            metadata=append_metadata(
+                annotations=[annotation], page_counts=[1, 1], page_layout=layout
+            ),
+            attachments=[("Anhang.pdf", b"%PDF-attachment", "application/pdf")],
+        ),
+    )
+    assert response.status_code == 200, response.text
+    assert rendered == [
+        (
+            b"%PDF-annotated",
+            [annotation],
+            False,
+            [b"%PDF-attachment"],
+            [1, 1],
+            layout,
+        )
+    ]
 
 
 @pytest.mark.parametrize(

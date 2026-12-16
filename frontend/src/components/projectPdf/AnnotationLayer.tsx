@@ -7,6 +7,7 @@ import {
 import type { Draft } from "./editor";
 import { MeasurementInput, MeasurementMark } from "./MeasurementLayer";
 import { measureEnd, moveMeasureLabel } from "./measurement";
+import { turnedSize, turnStyle, turnTransform, unturnPoint } from "./pageLayout";
 
 export type Entry = { index: number; value: Annotation };
 type Props = {
@@ -68,19 +69,22 @@ export function AnnotationLayer(props: Props) {
   const gesture = useRef<Gesture | null>(null);
   const [preview, setPreview] = useState<Entry | null>(null);
   const writing = draft?.value.page === page && !thumbnail ? draft : null;
-  const mouse = (event: PointerEvent): Point => {
+  const visibleMouse = (event: PointerEvent): Point => {
     const rect = root.current!.getBoundingClientRect();
     return {
       x: clamp(round((event.clientX - rect.left) / scale), 0, width),
       y: clamp(round((event.clientY - rect.top) / scale), 0, height),
     };
   };
+  const mouse = (event: PointerEvent, rotation = 0) =>
+    unturnPoint(visibleMouse(event), width, height, rotation);
+  const pageSize = (value: Annotation) => turnedSize(width, height, value.viewRotation);
 
   function start(event: PointerEvent, original: Annotation, index: number, action: Gesture["action"]) {
     event.preventDefault();
     event.stopPropagation();
     root.current!.setPointerCapture(event.pointerId);
-    gesture.current = { id: event.pointerId, start: mouse(event), original, index, action };
+    gesture.current = { id: event.pointerId, start: mouse(event, original.viewRotation), original, index, action };
   }
 
   function begin(event: PointerEvent) {
@@ -98,7 +102,7 @@ export function AnnotationLayer(props: Props) {
       return;
     }
     if (value && isNote(value) && (tool === "text" || tool === "callout")) {
-      onDraft({ value, index, width, height });
+      onDraft({ value, index, ...pageSize(value) });
       return;
     }
     if (tool === "select" || tool === "measure") {
@@ -110,7 +114,7 @@ export function AnnotationLayer(props: Props) {
           return;
         }
         // The end ticks can be grabbed directly, before the handles appear.
-        const point = mouse(event);
+        const point = mouse(event, value.viewRotation);
         const [first, last] = value.points.map(p => Math.hypot(p.x - point.x, p.y - point.y));
         if (Math.min(first, last) <= 4 + 5 / scale) {
           start(event, value, index, first <= last ? "first" : "last");
@@ -134,27 +138,28 @@ export function AnnotationLayer(props: Props) {
     const g = gesture.current;
     if (!g || g.id !== event.pointerId) return;
     const { start: a, original: item, index, action } = g;
-    const b = mouse(event), dx = b.x - a.x, dy = b.y - a.y;
+    const b = mouse(event, item.viewRotation), dx = b.x - a.x, dy = b.y - a.y;
+    const { width: itemWidth, height: itemHeight } = pageSize(item);
     const distance = action === "label" ? Math.abs(dy) : Math.hypot(dx, dy);
     let next: Annotation = item;
-    if (action === "move") next = move(item, dx, dy, width, height);
+    if (action === "move") next = move(item, dx, dy, itemWidth, itemHeight);
     else if (item.kind === "measure" && action === "label") {
-      next = moveMeasureLabel(item, dy, width, height, scale);
+      next = moveMeasureLabel(item, dy, itemWidth, itemHeight, scale);
     } else if (item.kind === "measure") {
       const first = action === "first";
       const fixed = item.points[first ? 1 : 0];
       const handle = item.points[first ? 0 : 1];
       const end = measureEnd(fixed, {
-        x: clamp(handle.x + dx, 0, width), y: clamp(handle.y + dy, 0, height),
+        x: clamp(handle.x + dx, 0, itemWidth), y: clamp(handle.y + dy, 0, itemHeight),
       }, event.shiftKey);
       next = { ...item, points: first ? [end, fixed] : [fixed, end] };
     } else if (isNote(item)) {
       if (action === "resize") next = { ...item, box: { ...item.box,
-        width: clamp(item.box.width + dx, 32, width - item.box.x),
-        height: clamp(item.box.height + dy, item.fontSize * NOTE_LINE_HEIGHT + 2 * NOTE_PADDING, height - item.box.y),
+        width: clamp(item.box.width + dx, 32, itemWidth - item.box.x),
+        height: clamp(item.box.height + dy, item.fontSize * NOTE_LINE_HEIGHT + 2 * NOTE_PADDING, itemHeight - item.box.y),
       } };
       else if (action === "tip") next = { ...item, tip: b };
-      else next = newNote("callout", page, a, b, width, height, prefs);
+      else next = newNote("callout", page, a, b, itemWidth, itemHeight, prefs);
     } else if ("points" in item) {
       if (item.kind === "pen") {
         const last = item.points[item.points.length - 1];
@@ -162,7 +167,7 @@ export function AnnotationLayer(props: Props) {
           item.points.push(b);
         }
         next = item;
-      } else next = { ...item, points: [a, endPoint(a, b, item, width, height, item.kind === "ellipse" || event.shiftKey)] };
+      } else next = { ...item, points: [a, endPoint(a, b, item, itemWidth, itemHeight, item.kind === "ellipse" || event.shiftKey)] };
     }
     if (!final) { setPreview({ value: next, index }); return; }
     gesture.current = null;
@@ -173,7 +178,7 @@ export function AnnotationLayer(props: Props) {
       if (Math.hypot(q.x - p.x, q.y - p.y) * scale < 1) return;
     }
     if (isNote(next) && (writing || action === "draw")) {
-      onDraft({ value: next, index, width, height });
+      onDraft({ value: next, index, ...pageSize(next) });
     } else if (distance * scale > 1 || ("points" in next && next.kind === "pen" && action === "draw" && next.points.length > 3)) {
       if ("points" in next && next.kind === "pen" && action === "draw") next = { ...next, points: next.points.slice(1) };
       props.onChange(next, index);
@@ -186,6 +191,7 @@ export function AnnotationLayer(props: Props) {
   const focused = !thumbnail && !draft && selected >= 0 && (tool === "select" || tool === "measure")
     ? shown.find(a => a.index === selected)?.value : null;
   const canMoveNotes = !thumbnail && !draft && (tool === "select" || tool === "text" || tool === "callout");
+  const editingSize = editing ? pageSize(editing) : { width, height };
   // Only the stroke catches a drag. Keep the centre available for text selection even at low zoom.
   const noteEdge = (note: Note, index: number) => (
     <rect {...note.box} className="pp-note-edge" fill="none" stroke="transparent"
@@ -207,32 +213,38 @@ export function AnnotationLayer(props: Props) {
       if (tool !== "select" || thumbnail || writing) return;
       const hit = (event.target as Element).closest<SVGGElement>("[data-annotation]");
       const found = entries.find(a => a.index === (hit ? Number(hit.dataset.annotation) : selected));
-      if (found && isNote(found.value)) onDraft({ index: found.index, value: found.value, width, height });
+      if (found && isNote(found.value)) onDraft({ index: found.index, value: found.value, ...pageSize(found.value) });
     }}>
     {shown.some(a => a.value.kind === "highlight") &&
       <svg className="pp-marks" viewBox={"0 0 " + width + " " + height} preserveAspectRatio="none" aria-hidden="true">
-        {shown.map(({ index, value }) => value.kind === "highlight" && <g key={index} data-annotation={index} data-kind={value.kind}>
+        {shown.map(({ index, value }) => value.kind === "highlight" && <g key={index} data-annotation={index} data-kind={value.kind}
+          transform={turnTransform(width, height, value.viewRotation)}>
           <Artwork value={value} editing={false} />
         </g>)}
       </svg>}
     <svg className="pp-artwork" viewBox={"0 0 " + width + " " + height} preserveAspectRatio="none" aria-hidden="true">
-      {shown.map(({ index, value }) => value.kind !== "highlight" && <g key={index} data-annotation={index} data-kind={value.kind}>
+      {shown.map(({ index, value }) => value.kind !== "highlight" && <g key={index} data-annotation={index} data-kind={value.kind}
+        data-sideways={Boolean((value.viewRotation ?? 0) % 180)} transform={turnTransform(width, height, value.viewRotation)}>
         {value.kind === "measure"
-          ? <MeasurementMark value={value} width={width} height={height} scale={thumbnail ? 1 : scale} />
+          ? <MeasurementMark value={value} {...pageSize(value)} scale={thumbnail ? 1 : scale} />
           : <Artwork value={value} editing={Boolean(writing && writing.index === index)} />}
         {canMoveNotes && isNote(value) && noteEdge(value, index)}
       </g>)}
-      {focused?.kind === "measure" ? focused.points.map((p, i) => <circle key={i} cx={p.x} cy={p.y}
-        r={5 / scale} pointerEvents="all" fill="white" stroke="#1564b9" strokeWidth={1.5 / scale}
-        cursor="crosshair" onPointerDown={event => {
-          if (event.button === 0) start(event, focused, selected, i === 0 ? "first" : "last");
-        }}><title>{i === 0 ? "Startpunkt verschieben" : "Endpunkt verschieben"}</title></circle>) : focused && !preview && <rect {...enclosingBox(focused)} fill="none" stroke="#1564b9" strokeDasharray="4 3"
-        strokeWidth={1.5} vectorEffect="non-scaling-stroke" pointerEvents="none" />}
+      {focused && <g transform={turnTransform(width, height, focused.viewRotation)}>
+        {focused.kind === "measure" ? focused.points.map((p, i) => <circle key={i} cx={p.x} cy={p.y}
+          r={5 / scale} pointerEvents="all" fill="white" stroke="#1564b9" strokeWidth={1.5 / scale}
+          cursor="crosshair" onPointerDown={event => {
+            if (event.button === 0) start(event, focused, selected, i === 0 ? "first" : "last");
+          }}><title>{i === 0 ? "Startpunkt verschieben" : "Endpunkt verschieben"}</title></circle>)
+          : !preview && <rect {...enclosingBox(focused)} fill="none" stroke="#1564b9" strokeDasharray="4 3"
+            strokeWidth={1.5} vectorEffect="non-scaling-stroke" pointerEvents="none" />}
+      </g>}
     </svg>
     {!thumbnail && tool === "measure" && props.measureRatio !== null &&
       <MeasurementInput key={props.measureRatio} page={page} width={width} height={height} scale={scale} ratio={props.measureRatio}
         onFinish={value => props.onChange(value, -1)} />}
-    {editing && writing && <>
+    {editing && writing && <div className="pp-edit-turned"
+      style={turnStyle(width * scale, height * scale, editing.viewRotation)}>
       <textarea className="pp-text-input" aria-label="Anmerkung" autoFocus spellCheck={false}
         aria-description="Enter übernimmt den Text, Umschalt+Enter fügt eine neue Zeile ein, Escape bricht ab."
         maxLength={3000} placeholder="Text" value={editing.text}
@@ -243,15 +255,16 @@ export function AnnotationLayer(props: Props) {
           event.preventDefault();
           props.onDone();
         }} />
-      <svg className="pp-edit-frame" viewBox={"0 0 " + width + " " + height} preserveAspectRatio="none"
+      <svg className="pp-edit-frame" viewBox={"0 0 " + editingSize.width + " " + editingSize.height} preserveAspectRatio="none"
         tabIndex={0} role="group" aria-label="Textfeld mit den Pfeiltasten verschieben"
         onKeyDown={event => {
           if (event.key === "Enter") { event.preventDefault(); props.onDone(); return; }
           if (!event.key.startsWith("Arrow")) return;
           event.preventDefault();
-          const dx = Number(event.key === "ArrowRight") - Number(event.key === "ArrowLeft");
-          const dy = Number(event.key === "ArrowDown") - Number(event.key === "ArrowUp");
-          onDraft({ ...writing, value: move(editing, dx, dy, width, height) as Note });
+          const visibleDx = Number(event.key === "ArrowRight") - Number(event.key === "ArrowLeft");
+          const visibleDy = Number(event.key === "ArrowDown") - Number(event.key === "ArrowUp");
+          const { x: dx, y: dy } = unturnPoint({ x: visibleDx, y: visibleDy }, 0, 0, editing.viewRotation);
+          onDraft({ ...writing, value: move(editing, dx, dy, editingSize.width, editingSize.height) as Note });
         }}>
         {noteEdge(editing, writing.index)}
       </svg>
@@ -261,6 +274,6 @@ export function AnnotationLayer(props: Props) {
       {editing.tip && <button type="button" className="pp-handle pp-tip" title="Pfeilspitze verschieben" aria-label="Pfeilspitze verschieben"
         style={{ left: editing.tip.x * scale, top: editing.tip.y * scale }}
         onPointerDown={event => editingGesture(event, "tip")} />}
-    </>}
+    </div>}
   </div>;
 }

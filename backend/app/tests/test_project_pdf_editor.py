@@ -102,6 +102,82 @@ def test_plain_pdf_is_returned_byte_for_byte_without_parser_rewrite():
     assert annotations == []
 
 
+def test_page_layout_reorders_and_additively_rotates_pages_without_annotations():
+    writer = PdfWriter(clone_from=PdfReader(BytesIO(_base_pdf(pages=3))))
+    writer.pages[0].cropbox.lower_left = (10, 20)
+    writer.pages[0].cropbox.upper_right = (280, 370)
+    writer.pages[0][NameObject("/UserUnit")] = NumberObject(2)
+    writer.pages[0].rotate(90)
+    writer.pages[2].rotate(270)
+    source = _write(writer)
+    page_layout = [
+        {"page": 3, "rotation": 90},
+        {"page": 1, "rotation": 180},
+        {"page": 2, "rotation": 270},
+    ]
+
+    rendered = render_pdf(source, [], False, page_layout)
+    reader = PdfReader(BytesIO(rendered))
+
+    assert [page.extract_text().strip() for page in reader.pages] == [
+        "Basis Seite 3",
+        "Basis Seite 1",
+        "Basis Seite 2",
+    ]
+    assert [int(page.get("/Rotate", 0)) % 360 for page in reader.pages] == [0, 270, 270]
+    moved = reader.pages[1]
+    assert tuple(float(value) for value in moved.cropbox) == (10, 20, 280, 370)
+    assert float(moved["/UserUnit"]) == 2
+    assert moved.mediabox.width == pytest.approx(300)
+    assert moved.mediabox.height == pytest.approx(400)
+    assert all(page.get("/Annots") is None for page in reader.pages)
+
+
+@pytest.mark.parametrize(
+    "page_layout",
+    [
+        {},
+        [{"page": 1, "rotation": 0}],
+        [{"page": 1, "rotation": 0}, {"page": 1, "rotation": 90}],
+        [{"page": True, "rotation": 0}, {"page": 2, "rotation": 0}],
+        [{"page": 1, "rotation": False}, {"page": 2, "rotation": 0}],
+        [{"page": 1, "rotation": 90.0}, {"page": 2, "rotation": 0}],
+        [{"page": 1, "rotation": 45}, {"page": 2, "rotation": 0}],
+        [{"page": 1, "rotation": 0, "extra": 1}, {"page": 2, "rotation": 0}],
+    ],
+)
+def test_page_layout_requires_a_complete_strict_permutation(page_layout):
+    with pytest.raises(HTTPException) as raised:
+        render_pdf(_base_pdf(pages=2), [], False, page_layout)
+
+    assert raised.value.status_code == 422
+
+
+def test_page_layout_rejects_an_empty_pdf_instead_of_rewriting_it():
+    with pytest.raises(HTTPException) as raised:
+        render_pdf(_write(PdfWriter()), [], False, [])
+
+    assert raised.value.status_code == 422
+    assert "keine Seiten" in str(raised.value.detail)
+
+
+def test_current_annotations_use_final_page_numbers_after_reordering():
+    annotation = _line(page=1)
+    rendered = render_pdf(
+        _base_pdf(pages=2),
+        [annotation],
+        False,
+        [{"page": 2, "rotation": 0}, {"page": 1, "rotation": 0}],
+    )
+    reader = PdfReader(BytesIO(rendered))
+
+    assert reader.pages[0].extract_text().strip() == "Basis Seite 2"
+    assert len(reader.pages[0]["/Annots"]) == 1
+    assert reader.pages[1].get("/Annots") is None
+    _, restored = split_pdf(rendered)
+    assert restored == [annotation]
+
+
 def test_editable_roundtrip_uses_visible_stamps_and_removes_payload_from_basis():
     original = _base_pdf(pages=2)
     annotations = [
@@ -220,6 +296,113 @@ def test_pdfjs_viewport_coordinates_honor_rotation_crop_and_user_unit(rotation, 
 
     assert tuple(round(float(value), 4) for value in rect) == expected
     assert rendered.startswith(b"%PDF-1.7")
+
+
+def test_view_rotation_is_accepted_and_restored_for_every_annotation_kind():
+    annotations = [
+        {
+            "page": 1,
+            "kind": "highlight",
+            "color": "#ffff00",
+            "rects": [{"x": 18, "y": 18, "width": 112, "height": 16}],
+            "viewRotation": 90,
+        },
+        {**_measure(), "viewRotation": 90},
+        *[
+            {**_line(), "kind": kind, "viewRotation": 90}
+            for kind in ("line", "arrow", "rectangle", "ellipse", "pen")
+        ],
+        {**_text(), "viewRotation": 90},
+        {
+            **_text(),
+            "kind": "callout",
+            "tip": {"x": 10, "y": 40},
+            "viewRotation": 90,
+        },
+    ]
+
+    editable = render_pdf(_base_pdf(), annotations, False)
+    _, restored = split_pdf(editable)
+    assert restored == annotations
+
+    fixed = render_pdf(editable, restored, True)
+    page = PdfReader(BytesIO(fixed)).pages[0]
+    assert page.get("/Annots") is None
+    assert "Grüße" in (page.extract_text() or "")
+
+
+@pytest.mark.parametrize("view_rotation", [False, 90.0, "90", -90, 360, None])
+def test_view_rotation_requires_a_strict_quarter_turn_integer(view_rotation):
+    with pytest.raises(HTTPException) as raised:
+        render_pdf(
+            _base_pdf(),
+            [{**_line(), "viewRotation": view_rotation}],
+            False,
+        )
+
+    assert raised.value.status_code == 422
+    assert "Anmerkungsdrehung" in str(raised.value.detail)
+
+
+@pytest.mark.parametrize("view_rotation", [0, 90, 180, 270])
+def test_view_rotation_accepts_each_quarter_turn(view_rotation):
+    annotation = {**_line(), "viewRotation": view_rotation}
+
+    rendered = render_pdf(_base_pdf(), [annotation], False)
+    _, restored = split_pdf(rendered)
+
+    assert restored == [annotation]
+
+
+def test_view_rotation_uses_pre_rotation_geometry_and_survives_resaving_and_flattening():
+    writer = PdfWriter()
+    writer.pdf_header = "%PDF-1.7"
+    page = writer.add_blank_page(width=300, height=220)
+    page.cropbox.lower_left = (50, 20)
+    page.cropbox.upper_right = (250, 170)
+    page[NameObject("/UserUnit")] = NumberObject(2)
+    source = _write(writer)
+    annotation = {
+        "page": 1,
+        "kind": "line",
+        "color": "#000000",
+        "strokeWidth": 2,
+        "points": [{"x": 20, "y": 40}, {"x": 60, "y": 80}],
+        "viewRotation": 90,
+    }
+    page_layout = [{"page": 1, "rotation": 90}]
+
+    editable = render_pdf(source, [annotation], False, page_layout)
+    editable_page = PdfReader(BytesIO(editable)).pages[0]
+    editable_rect = editable_page["/Annots"][0].get_object()["/Rect"]
+    assert int(editable_page["/Rotate"]) == 90
+    assert tuple(round(float(value), 4) for value in editable_rect) == (59, 129, 81, 151)
+
+    without_view_rotation = render_pdf(
+        source,
+        [{key: value for key, value in annotation.items() if key != "viewRotation"}],
+        False,
+        page_layout,
+    )
+    final_geometry_rect = (
+        PdfReader(BytesIO(without_view_rotation))
+        .pages[0]["/Annots"][0]
+        .get_object()["/Rect"]
+    )
+    assert tuple(round(float(value), 4) for value in final_geometry_rect) == (69, 29, 91, 51)
+
+    _, restored = split_pdf(editable)
+    saved_again = render_pdf(editable, restored, False)
+    saved_page = PdfReader(BytesIO(saved_again)).pages[0]
+    saved_rect = saved_page["/Annots"][0].get_object()["/Rect"]
+    assert restored == [annotation]
+    assert tuple(round(float(value), 4) for value in saved_rect) == (59, 129, 81, 151)
+
+    fixed = render_pdf(editable, restored, True)
+    fixed_page = PdfReader(BytesIO(fixed)).pages[0]
+    assert int(fixed_page["/Rotate"]) == 90
+    assert fixed_page.get("/Annots") is None
+    assert b"60 150 m\n80 130 l" in fixed_page.get_contents().get_data()
 
 
 def test_foreign_annotations_and_forms_survive_normal_editing():
@@ -341,23 +524,35 @@ def test_signed_pdf_is_never_rewritten():
     writer.root_object[NameObject("/AcroForm")] = DictionaryObject(
         {NameObject("/Fields"): ArrayObject([field])}
     )
+    source = _write(writer)
 
     with pytest.raises(HTTPException) as raised:
-        render_pdf(_write(writer), [_line()], flatten=False)
+        render_pdf(source, [_line()], flatten=False)
 
     assert raised.value.status_code == 409
     assert "Signierte" in str(raised.value.detail)
+
+    with pytest.raises(HTTPException) as layout_error:
+        render_pdf(source, [], False, [{"page": 1, "rotation": 0}])
+    assert layout_error.value.status_code == 409
+    assert "Signierte" in str(layout_error.value.detail)
 
 
 def test_encrypted_pdf_is_never_rewritten():
     writer = PdfWriter(clone_from=PdfReader(BytesIO(_base_pdf())))
     writer.encrypt("secret")
+    source = _write(writer)
 
     with pytest.raises(HTTPException) as raised:
-        render_pdf(_write(writer), [_line()], flatten=False)
+        render_pdf(source, [_line()], flatten=False)
 
     assert raised.value.status_code == 409
     assert "Verschlüsselte" in str(raised.value.detail)
+
+    with pytest.raises(HTTPException) as layout_error:
+        render_pdf(source, [], False, [{"page": 1, "rotation": 0}])
+    assert layout_error.value.status_code == 409
+    assert "Verschlüsselte" in str(layout_error.value.detail)
 
 
 def test_tampered_beg_payload_is_rejected_instead_of_silently_removed():
@@ -636,6 +831,64 @@ def test_attachments_are_appended_in_order_and_editor_pages_are_continuous():
     assert len(PdfReader(BytesIO(basis)).pages) == 5
 
 
+def test_attachment_pages_are_reordered_after_old_beg_stamps_are_frozen():
+    old_attachment_note = {
+        **_text(),
+        "text": "Vorherige Anhang-Markierung",
+        "viewRotation": 90,
+    }
+    attachment = render_pdf(_base_pdf(), [old_attachment_note], False)
+    current = [_line(page=2)]
+    page_layout = [
+        {"page": 2, "rotation": 90},
+        {"page": 1, "rotation": 180},
+    ]
+
+    combined = render_pdf_with_attachments(
+        _base_pdf(),
+        current,
+        False,
+        [attachment],
+        [1, 1],
+        page_layout,
+    )
+    reader = PdfReader(BytesIO(combined))
+
+    assert "Vorherige Anhang-Markierung" in (reader.pages[0].extract_text() or "")
+    assert reader.pages[0].get("/Annots") is None
+    assert len(reader.pages[1]["/Annots"]) == 1
+    assert [int(page.get("/Rotate", 0)) % 360 for page in reader.pages] == [90, 180]
+    _, restored = split_pdf(combined)
+    assert restored == current
+
+    saved_again = render_pdf(combined, restored, False)
+    saved_reader = PdfReader(BytesIO(saved_again))
+    assert "Vorherige Anhang-Markierung" in (saved_reader.pages[0].extract_text() or "")
+    assert saved_reader.pages[0].get("/Annots") is None
+    assert len(saved_reader.pages[1]["/Annots"]) == 1
+
+
+def test_reordered_base_and_attachment_forms_keep_their_page_and_value():
+    combined = render_pdf_with_attachments(
+        _pdf_with_text_form("Basiswert"),
+        [],
+        False,
+        [_pdf_with_text_form("Anhangwert")],
+        [1, 1],
+        [{"page": 2, "rotation": 90}, {"page": 1, "rotation": 270}],
+    )
+    reader = PdfReader(BytesIO(combined))
+    fields = reader.get_fields()
+
+    assert fields["same_name"]["/V"] == "Basiswert"
+    assert fields["BEG_Anhang_1.same_name"]["/V"] == "Anhangwert"
+    assert [page["/Annots"][0].get_object()["/V"] for page in reader.pages] == [
+        "Anhangwert",
+        "Basiswert",
+    ]
+    assert [int(page.get("/Rotate", 0)) % 360 for page in reader.pages] == [90, 270]
+
+
 def test_attachment_beg_stamps_become_permanent_content_and_survive_future_save():
     old_attachment_note = {**_text(), "text": "Dauerhafte Anhang-Markierung"}
     attachment = render_pdf(_base_pdf(), [old_attachment_note], flatten=False)
@@ -802,6 +1055,43 @@ def test_internal_attachment_link_is_remapped_to_the_appended_target_page():
     assert link.raw_get("/Dest")[0].idnum == reader.pages[2].indirect_reference.idnum
 
 
+def test_internal_attachment_link_keeps_its_target_when_combined_pages_are_reordered():
+    writer = PdfWriter(clone_from=PdfReader(BytesIO(_base_pdf(pages=2))))
+    link = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Annot"),
+            NameObject("/Subtype"): NameObject("/Link"),
+            NameObject("/Rect"): ArrayObject(
+                [NumberObject(20), NumberObject(20), NumberObject(120), NumberObject(40)]
+            ),
+            NameObject("/Dest"): ArrayObject(
+                [writer.pages[1].indirect_reference, NameObject("/Fit")]
+            ),
+            NameObject("/P"): writer.pages[0].indirect_reference,
+        }
+    )
+    writer.pages[0][NameObject("/Annots")] = ArrayObject([writer._add_object(link)])
+
+    combined = render_pdf_with_attachments(
+        _base_pdf(),
+        [],
+        False,
+        [_write(writer)],
+        [1, 2],
+        [
+            {"page": 3, "rotation": 0},
+            {"page": 1, "rotation": 0},
+            {"page": 2, "rotation": 0},
+        ],
+    )
+    reader = PdfReader(BytesIO(combined))
+    moved_link = reader.pages[2]["/Annots"][0].get_object()
+
+    assert moved_link["/Subtype"] == "/Link"
+    assert moved_link.raw_get("/Dest")[0].idnum == reader.pages[0].indirect_reference.idnum
+    assert moved_link.raw_get("/P").idnum == reader.pages[2].indirect_reference.idnum
+
+
 def test_same_named_filled_forms_from_base_and_attachments_keep_separate_values():
     combined = render_pdf_with_attachments(
         _pdf_with_text_form("Basiswert"),
@@ -906,6 +1196,21 @@ def test_attachment_page_mapping_is_strictly_validated(attachments, page_counts)
         render_pdf_with_attachments(_base_pdf(), [], False, attachments, page_counts)
     assert raised.value.status_code in {409, 422}
     assert "Seiten" in str(raised.value.detail)
+
+
+def test_attachment_page_layout_must_cover_the_actual_combined_page_count():
+    with pytest.raises(HTTPException) as raised:
+        render_pdf_with_attachments(
+            _base_pdf(),
+            [],
+            False,
+            [_base_pdf()],
+            [1, 1],
+            [{"page": 1, "rotation": 0}],
+        )
+
+    assert raised.value.status_code == 422
+    assert "jede Quellseite" in str(raised.value.detail)
 
 
 def test_editor_annotation_page_is_checked_against_combined_page_count():

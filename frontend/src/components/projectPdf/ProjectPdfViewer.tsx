@@ -3,8 +3,10 @@ import { ChevronDown, ChevronUp, History, LoaderCircle, RotateCcw, X } from "luc
 import { loadCompatiblePdfJs } from "../../lib/pdfJsCompatibility";
 import type { ProjectFolderDocumentItem } from "../../types/site";
 import { defaults, isNote, preferencesFor, selectedTextMarks, type Preferences, type Tool } from "./annotations";
-import { appendPdfs, changeDraft, editor, finishDraft, historyStep, NOTE_OVERFLOW_MESSAGE, record, remove, replace, type Draft } from "./editor";
+import { appendPdfs, changeDraft, changePage, editor, finishDraft, historyStep, NOTE_OVERFLOW_MESSAGE, record, remove, replace, type Draft, type PageChange } from "./editor";
+import { relativeLayout, type PageEntry } from "./pageLayout";
 import { checkAttachments, usePdfAttachments } from "./pdfAttachments";
+import type { OcrTarget } from "./ocrLayout";
 import { usePdfOcr } from "./usePdfOcr";
 import { AnnotationLayer, type Entry } from "./AnnotationLayer";
 import { PdfPages, type PdfPagesNavigation, type PdfPagesProps } from "./PdfPages";
@@ -51,7 +53,7 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
   const dialog = useRef<HTMLDialogElement>(null);
   const navigation = useRef<PdfPagesNavigation | null>(null);
   const api = useMemo(() => projectPdfApi(siteId, folderKey, item.id), [siteId, folderKey, item.id]);
-  const [source, setSource] = useState<(PdfSource & { savedAttachments?: number }) | null>(null);
+  const [source, setSource] = useState<(PdfSource & { savedAttachments?: number; savedLayout?: PageEntry[] }) | null>(null);
   const [preview, setPreview] = useState<{ file: PdfSource; version: Version } | null>(null);
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [versions, setVersions] = useState<Version[] | null>(null);
@@ -82,7 +84,7 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
   const savedAttachments = source?.savedAttachments ?? 0;
   const hasNewPages = edit.attachments.length > savedAttachments;
   const selected = edit.items[edit.selected];
-  const dirty = Boolean(source && (hasNewPages || source.annotations !== edit.items || edit.draft));
+  const dirty = Boolean(source && (hasNewPages || edit.layout !== source.savedLayout || source.annotations !== edit.items || edit.draft));
   const canEdit = Boolean(source && !busy && !preview);
   const marking = canEdit && tool === "highlight";
   const activeItems = preview?.file.annotations ?? edit.items;
@@ -203,9 +205,29 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
   }
 
   // Keep the memoized page list independent of each keystroke in the current draft.
+  const bindOcrRef = useRef<(pages: OcrTarget[]) => void>(null);
+  const onOcrReady = useCallback((pages: OcrTarget[]) => bindOcrRef.current?.(pages), []);
+  const pageChangeRef = useRef<(change: PageChange) => boolean>(null);
+  const onPageChange = useCallback((change: PageChange) => pageChangeRef.current?.(change) ?? false, []);
   const appendRef = useRef<(files: File[]) => void>(null);
   const onAppend = useCallback((files: File[]) => appendRef.current?.(files), []);
   useLayoutEffect(() => {
+    bindOcrRef.current = pages => {
+      if (!source || preview) return;
+      // On return from a version preview, cache indices belong to the last
+      // save, even when extra pages have since been inserted or rearranged.
+      const unsaved = edit.attachments.slice(savedAttachments).reduce((sum, pdf) => sum + pdf.document.numPages, 0);
+      const savedPages = source.savedLayout?.map(entry => pages[entry.page - 1]) ?? pages.slice(0, pages.length - unsaved);
+      ocr.bind(source.etag, savedPages);
+    };
+    pageChangeRef.current = change => {
+      if (!canEdit || !count) return false;
+      const completed = complete();
+      if (!completed) return false;
+      window.getSelection()?.removeAllRanges();
+      setEdit(changePage(completed, count, change));
+      return true;
+    };
     appendRef.current = async files => {
       if (!canEdit || !count) return;
       try {
@@ -229,7 +251,7 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
   async function save(flatten: boolean) {
     if (!canEdit || !source || !count) return;
     const completed = complete();
-    if (!completed || (!flatten && !hasNewPages && completed.items === source.annotations)) return;
+    if (!completed || (!flatten && !hasNewPages && completed.layout === source.savedLayout && completed.items === source.annotations)) return;
     setBusy(true);
     setError("");
     setNotice("");
@@ -238,15 +260,16 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
       const files = completed.attachments.slice(savedAttachments);
       const basePages = count - files.reduce((total, part) => total + part.document.numPages, 0);
       const savedPages = navigation.current?.pages;
-      const result = await api.save(source.etag, completed.items, flatten, { basePages, files });
+      const pageLayout = relativeLayout(count, completed.layout, source.savedLayout);
+      const result = await api.save(source.etag, completed.items, flatten, { basePages, files, pageLayout });
       if (flatten) {
         setNotice("„" + result.item.name + "“ als feste Kopie gespeichert. Das Original bleibt unverändert.");
       } else {
         // Keep the already loaded pages visible without downloading the merged
         // document again. Further saves must only upload newly added files.
         if (savedPages) ocr.bind(result.etag, savedPages, true);
-        setSource({ ...source, etag: result.etag, annotations: completed.items, savedAttachments: completed.attachments.length });
-        if (hasNewPages) setEdit(editor(completed.items, completed.attachments));
+        setSource({ ...source, etag: result.etag, annotations: completed.items, savedLayout: completed.layout, savedAttachments: completed.attachments.length });
+        if (hasNewPages) setEdit(editor(completed.items, completed.attachments, completed.layout));
         setNotice("Änderungen gespeichert");
       }
       onSaved(result.item);
@@ -382,10 +405,8 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
       {source ? <Overlay.Provider value={renderOverlay}><Pages key={preview ? "version" : "current"}
         data={preview?.file.data ?? source.data} showThumbnails={thumbnails}
         ocrLayers={preview ? undefined : ocr.layers}
-        onOcrReady={preview ? undefined : pages => {
-          const unsaved = edit.attachments.slice(savedAttachments).reduce((sum, pdf) => sum + pdf.document.numPages, 0);
-          ocr.bind(source.etag, unsaved ? pages.slice(0, -unsaved) : pages);
-        }}
+        onOcrReady={preview ? undefined : onOcrReady}
+        layout={preview ? undefined : edit.layout} onPageChange={preview ? undefined : onPageChange}
         attachments={preview ? undefined : edit.attachments} onAppend={preview ? undefined : onAppend} busy={busy}
         zoom={zoom} hand={tool === "hand"} navigationRef={navigation}
         onZoom={changeZoom} onScale={setScale} onPage={setPage} onCount={setCount}

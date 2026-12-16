@@ -759,6 +759,11 @@ def _save_project_pdf(
         item_id=item_id,
         expected_etag=payload.etag,
     )
+    page_layout = (
+        [item.model_dump() for item in payload.page_layout]
+        if payload.page_layout is not None
+        else None
+    )
     if isinstance(payload, ProjectPdfAppendUpdate):
         rendered = render_pdf_with_attachments(
             snapshot["content"],
@@ -766,9 +771,12 @@ def _save_project_pdf(
             payload.flatten,
             _read_pdf_attachments(uploads or []),
             payload.page_counts,
+            page_layout,
         )
     else:
-        rendered = render_pdf(snapshot["content"], payload.annotations, payload.flatten)
+        rendered = render_pdf(
+            snapshot["content"], payload.annotations, payload.flatten, page_layout
+        )
     saved = storage.save_pdf_to_folder(
         drive_id=folder.external_drive_id,
         folder_item_id=folder.external_item_id,

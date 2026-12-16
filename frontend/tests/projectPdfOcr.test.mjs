@@ -195,3 +195,14 @@ test("Cache evicts expired and least recently used files and bounds a single lon
   t.mock.timers.tick(100);
   assert.equal(entry("c").read(), undefined);
 });
+
+test("OCR scans in display order at the selected angle while retaining the source page identity", async () => {
+  const fetched = [], results = [];
+  const [first, second] = documentPages("plan", ["", ""], fetched);
+  const pages = [{ ...second, rotation: 270 }, { ...first, rotation: 90 }];
+  await scanOcrPages(pages, 2, new AbortController().signal,
+    async () => async (page, rotation) => [page.number, rotation],
+    (key, result) => results.push([key, result]));
+  assert.deepEqual(results, [["plan:2", [2, 270]], ["plan:1", [1, 90]]]);
+  assert.deepEqual(pagesForOcr([first, second], new Map(results)), []);
+});

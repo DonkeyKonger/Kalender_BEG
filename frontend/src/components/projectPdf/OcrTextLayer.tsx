@@ -1,10 +1,11 @@
 import { Fragment, memo, useMemo } from "react";
+import { turnedSize, turnTransform } from "./pageLayout";
 import type { OcrPage } from "./ocrLayout";
 
 // Size each word independently. A misread character must never move later words.
 // The outer transform handles zoom without measuring or rebuilding the spans.
-export const OcrTextLayer = memo(function OcrTextLayer({ layer, width, height }: {
-  layer: OcrPage; width: number; height: number;
+export const OcrTextLayer = memo(function OcrTextLayer({ layer, width, height, rotation }: {
+  layer: OcrPage; width: number; height: number; rotation: number;
 }) {
   const words = useMemo(() => {
     const context = document.createElement("canvas").getContext("2d")!;
@@ -28,8 +29,10 @@ export const OcrTextLayer = memo(function OcrTextLayer({ layer, width, height }:
       </Fragment>;
     });
   }, [layer]);
+  const angle = (rotation - (layer.rasterRotation ?? 0) + 360) % 360;
+  const size = turnedSize(width, height, angle);
   return <div className="textLayer pdf-ocr" style={{
     width: layer.width, height: layer.height,
-    transform: `scale(${width / layer.width}, ${height / layer.height})`,
+    transform: `${turnTransform(width, height, angle) ?? ""} scale(${size.width / layer.width}, ${size.height / layer.height})`,
   }}>{words}</div>;
 });

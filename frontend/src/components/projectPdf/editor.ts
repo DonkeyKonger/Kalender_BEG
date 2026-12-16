@@ -1,4 +1,5 @@
 import type { Annotation, Note } from "./annotations";
+import { initialLayout, type PageEntry } from "./pageLayout";
 import type { PdfAttachment } from "./pdfAttachments";
 import { fitNote, noteFont, NOTE_PADDING, wrapText } from "./annotations";
 
@@ -6,6 +7,7 @@ export type Draft = { index: number; value: Note; width: number; height: number 
 type Snapshot = {
   items: Annotation[];
   attachments: PdfAttachment[];
+  layout?: PageEntry[];
 };
 export type Editor = Snapshot & {
   undo: Snapshot[];
@@ -14,20 +16,52 @@ export type Editor = Snapshot & {
   draft: Draft | null;
 };
 
-export function editor(items: Annotation[], attachments: PdfAttachment[] = []): Editor {
-  return { items, attachments, undo: [], redo: [], selected: -1, draft: null };
+export function editor(items: Annotation[], attachments: PdfAttachment[] = [], layout?: PageEntry[]): Editor {
+  return { items, attachments, layout, undo: [], redo: [], selected: -1, draft: null };
 }
 
-function snapshot({ items, attachments }: Editor): Snapshot {
-  return { items, attachments };
+function snapshot({ items, attachments, layout }: Editor): Snapshot {
+  return layout ? { items, attachments, layout } : { items, attachments };
 }
 
 export function record(e: Editor, items: Annotation[], selected = -1): Editor {
-  return { items, attachments: e.attachments, undo: [...e.undo.slice(-59), snapshot(e)], redo: [], selected, draft: null };
+  return { items, attachments: e.attachments, layout: e.layout, undo: [...e.undo.slice(-59), snapshot(e)], redo: [], selected, draft: null };
 }
 
 export function appendPdfs(e: Editor, files: PdfAttachment[]): Editor {
-  return { ...record(e, e.items), attachments: [...e.attachments, ...files] };
+  const layout = e.layout && e.layout.concat(initialLayout(
+    files.reduce((total, file) => total + file.document.numPages, 0), e.layout.length,
+  ));
+  return { ...record(e, e.items), attachments: [...e.attachments, ...files], layout };
+}
+
+export type PageChange = { kind: "move"; from: number; to: number } | { kind: "rotate"; page: number };
+
+export function changePage(e: Editor, count: number, change: PageChange): Editor {
+  const before = e.layout ?? initialLayout(count);
+  const layout = before.slice();
+  if (change.kind === "move") {
+    const { from, to } = change;
+    if (from === to || !layout[from - 1] || !layout[to - 1]) return e;
+    layout.splice(to - 1, 0, ...layout.splice(from - 1, 1));
+  } else {
+    const entry = layout[change.page - 1];
+    if (!entry) return e;
+    layout[change.page - 1] = { ...entry, rotation: (entry.rotation + 90) % 360 };
+  }
+
+  const positions = new Map(layout.map(({ page }, i) => [page, i + 1]));
+  const items = e.items.map(item => {
+    if (change.kind === "rotate" && item.page === change.page) {
+      // Preserve the annotation's own drawing coordinates, including text and
+      // measurement labels. New annotations start in the new orientation.
+      const { viewRotation = 0, ...rest } = item;
+      return viewRotation === 270 ? rest : { ...item, viewRotation: viewRotation + 90 };
+    }
+    const page = positions.get(before[item.page - 1].page)!;
+    return item.page === page ? item : { ...item, page };
+  });
+  return { ...record(e, items), layout };
 }
 
 export function replace(e: Editor, index: number, value: Annotation): Editor {
@@ -44,7 +78,7 @@ export function historyStep(e: Editor, direction: "undo" | "redo"): Editor {
   const source = e[direction];
   if (!source.length || e.draft) return e;
   const other = direction === "undo" ? "redo" : "undo";
-  return { ...e, ...source[source.length - 1], selected: -1,
+  return { ...source[source.length - 1], draft: null, selected: -1, undo: e.undo, redo: e.redo,
     [direction]: source.slice(0, -1), [other]: [...e[other], snapshot(e)] };
 }
 

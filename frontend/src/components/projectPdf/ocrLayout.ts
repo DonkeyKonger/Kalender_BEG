@@ -2,9 +2,9 @@ import type { PDFPageProxy } from "pdfjs-dist";
 import type { Block } from "tesseract.js";
 import type { LoadedPdf } from "./pdfAttachments";
 
-export type OcrTarget = { pdf: LoadedPdf; sourcePage: number };
+export type OcrTarget = { pdf: LoadedPdf; sourcePage: number; rotation?: number };
 export type OcrWord = { text: string; x: number; y: number; width: number; height: number; startsRun?: boolean };
-export type OcrPage = { words: OcrWord[]; width: number; height: number };
+export type OcrPage = { words: OcrWord[]; width: number; height: number; rasterRotation?: number };
 export type OcrProgress = { completed: number; total: number };
 
 export function ocrKey({ pdf, sourcePage }: OcrTarget) {
@@ -25,7 +25,7 @@ export function pagesForOcr(pages: OcrTarget[], layers: ReadonlyMap<string, OcrP
   return pages.filter(target => !layers.has(ocrKey(target)));
 }
 
-type Scanner = (page: PDFPageProxy) => Promise<OcrPage>;
+type Scanner = (page: PDFPageProxy, rotation?: number) => Promise<OcrPage>;
 
 export async function scanOcrPages(
   pages: OcrTarget[], limit: number, signal: AbortSignal,
@@ -54,7 +54,7 @@ export async function scanOcrPages(
       if (entry.done) return;
       signal.throwIfAborted();
       const { index, page } = entry.value;
-      const layer = await scan(page);
+      const layer = await scan(page, pages[index].rotation);
       signal.throwIfAborted();
       // Keep results and progress in document order, including empty pages.
       ready.set(index, layer);

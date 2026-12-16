@@ -124,15 +124,20 @@ def split_pdf(data: bytes) -> tuple[bytes, list[dict]]:
     return _write_clone(reader, remove_beg=True), annotations
 
 
-def render_pdf(data: bytes, annotations: list[dict], flatten: bool) -> bytes:
+def render_pdf(
+    data: bytes,
+    annotations: list[dict],
+    flatten: bool,
+    page_layout: list[dict] | None = None,
+) -> bytes:
     """Render current annotations either as editable stamps or fixed content."""
 
     content = _pdf_bytes(data)
-    _validate_render_arguments(annotations, flatten)
+    _validate_render_arguments(annotations, flatten, page_layout)
 
     # Clearing an already clean, editable document is a true no-op.  This also
     # avoids touching a signed/encrypted document when no change was requested.
-    if not flatten and not annotations and _MARKER not in content:
+    if not flatten and not annotations and page_layout is None and _MARKER not in content:
         return content
 
     reader = _open_reader(content)
@@ -141,11 +146,13 @@ def render_pdf(data: bytes, annotations: list[dict], flatten: bool) -> bytes:
 
     _find_beg_annotations(reader)
     normalized = _normalize_annotations(annotations, reader)
+    normalized_layout = _normalize_page_layout(page_layout, len(reader.pages))
     if _is_signed(reader):
         raise _conflict("Signierte PDF-Dateien dürfen nicht verändert werden.")
 
     writer = _clone_writer([reader], for_rendering=True)
     _remove_beg_annotations(writer)
+    _apply_page_layout(writer, normalized_layout)
     geometries = [_page_geometry(page) for page in writer.pages]
     _render_current_annotations(writer, normalized, flatten, geometries)
     return _write_output(writer, "Die PDF-Datei konnte nicht gespeichert werden.")
@@ -157,6 +164,7 @@ def render_pdf_with_attachments(
     flatten: bool,
     attachments: list[bytes],
     page_counts: list[int],
+    page_layout: list[dict] | None = None,
 ) -> bytes:
     """Append PDFs and render editor annotations over the continuous page range.
 
@@ -167,7 +175,7 @@ def render_pdf_with_attachments(
     """
 
     content = _pdf_bytes(data)
-    _validate_render_arguments(annotations, flatten)
+    _validate_render_arguments(annotations, flatten, page_layout)
     counts = _validate_attachment_arguments(attachments, page_counts)
 
     readers: list[PdfReader] = [_open_reader(content)]
@@ -203,6 +211,7 @@ def render_pdf_with_attachments(
 
     total_pages = sum(actual_counts)
     normalized = _normalize_annotations_for_page_count(annotations, total_pages)
+    normalized_layout = _normalize_page_layout(page_layout, total_pages)
     writer = _clone_writer(readers, for_rendering=True)
     _remove_beg_annotations(writer)
 
@@ -232,15 +241,24 @@ def render_pdf_with_attachments(
     geometries = [_page_geometry(page) for page in writer.pages]
     if frozen:
         _flatten_annotations(writer, frozen, geometries)
+    if normalized_layout is not None:
+        _apply_page_layout(writer, normalized_layout)
+        geometries = [_page_geometry(page) for page in writer.pages]
     _render_current_annotations(writer, normalized, flatten, geometries)
     return _write_output(writer, "Die PDF-Dateien konnten nicht gespeichert werden.")
 
 
-def _validate_render_arguments(annotations: Any, flatten: Any) -> None:
+def _validate_render_arguments(
+    annotations: Any,
+    flatten: Any,
+    page_layout: Any,
+) -> None:
     if not isinstance(flatten, bool):
         raise _invalid("Die Angabe für die feste PDF-Kopie ist ungültig.")
     if not isinstance(annotations, list):
         raise _invalid("Die PDF-Anmerkungen müssen als Liste übergeben werden.")
+    if page_layout is not None and not isinstance(page_layout, list):
+        raise _invalid("Die PDF-Seitenanordnung muss als Liste übergeben werden.")
 
 
 def _validate_attachment_arguments(attachments: Any, page_counts: Any) -> list[int]:
@@ -251,6 +269,74 @@ def _validate_attachment_arguments(attachments: Any, page_counts: Any) -> list[i
     if any(isinstance(value, bool) or not isinstance(value, int) or value <= 0 for value in page_counts):
         raise _invalid("Die Seitenzuordnung der PDF-Anhänge ist ungültig.")
     return page_counts
+
+
+def _normalize_page_layout(
+    value: list[dict] | None,
+    page_count: int,
+) -> list[tuple[int, int]] | None:
+    if value is None:
+        return None
+    if page_count <= 0:
+        raise _invalid("Die PDF-Datei enthält keine Seiten.")
+    if len(value) != page_count:
+        raise _invalid(
+            "Die PDF-Seitenanordnung muss jede Quellseite genau einmal enthalten."
+        )
+
+    result: list[tuple[int, int]] = []
+    for entry in value:
+        if not isinstance(entry, dict) or set(entry) != {"page", "rotation"}:
+            raise _invalid("Ein Eintrag der PDF-Seitenanordnung ist ungültig.")
+        page = entry["page"]
+        if type(page) is not int or not 1 <= page <= page_count:
+            raise _invalid("Die PDF-Seitenanordnung enthält eine ungültige Quellseite.")
+        rotation = _quarter_turn(entry["rotation"], "Die zusätzliche Seitendrehung")
+        result.append((page - 1, rotation))
+
+    if {page_index for page_index, _ in result} != set(range(page_count)):
+        raise _invalid(
+            "Die PDF-Seitenanordnung muss jede Quellseite genau einmal enthalten."
+        )
+    return result
+
+
+def _apply_page_layout(
+    writer: PdfWriter,
+    page_layout: list[tuple[int, int]] | None,
+) -> None:
+    if page_layout is None:
+        return
+
+    source_pages = list(writer.pages)
+    if len(source_pages) != len(page_layout):
+        raise _invalid("Die PDF-Seitenanordnung passt nicht zur PDF-Datei.")
+    source_geometries = [_page_geometry(page) for page in source_pages]
+    ordered_pages = [source_pages[source_index] for source_index, _ in page_layout]
+
+    # Rebuild only the page-tree order. Reusing the existing indirect page
+    # references keeps link destinations, widgets, outlines, boxes and content
+    # attached to their original page objects.
+    pages_reference = writer._pages
+    pages_root = pages_reference.get_object()
+    references = ArrayObject()
+    for target_page, (source_index, rotation) in zip(
+        ordered_pages,
+        page_layout,
+        strict=True,
+    ):
+        reference = target_page.indirect_reference
+        if reference is None:
+            raise _invalid("Die PDF-Seiten konnten nicht neu angeordnet werden.")
+        target_page[NameObject("/Parent")] = pages_reference
+        target_page[NameObject("/Rotate")] = NumberObject(
+            (source_geometries[source_index].rotation + rotation) % 360
+        )
+        references.append(reference)
+
+    pages_root[NameObject("/Kids")] = references
+    pages_root[NameObject("/Count")] = NumberObject(len(ordered_pages))
+    writer.flattened_pages = ordered_pages
 
 
 def _render_current_annotations(
@@ -536,21 +622,32 @@ def _normalize_annotation(value: Any, page_count: int) -> dict:
     color = _color(value.get("color"), "Anmerkungsfarbe")
 
     if kind == "highlight":
-        _only_keys(value, {"page", "kind", "color", "rects"})
+        _only_keys(value, {"page", "kind", "color", "rects", "viewRotation"})
         rects = value.get("rects")
         if not isinstance(rects, list) or not rects:
             raise _invalid("Ein Marker benötigt mindestens ein Rechteck.")
-        return {
-            "page": page,
-            "kind": kind,
-            "color": color,
-            "rects": [_rect(item, "Marker-Rechteck") for item in rects],
-        }
+        return _with_view_rotation(
+            value,
+            {
+                "page": page,
+                "kind": kind,
+                "color": color,
+                "rects": [_rect(item, "Marker-Rechteck") for item in rects],
+            },
+        )
 
     if kind == "measure":
         _only_keys(
             value,
-            {"page", "kind", "color", "ratio", "points", "labelOffsetY"},
+            {
+                "page",
+                "kind",
+                "color",
+                "ratio",
+                "points",
+                "labelOffsetY",
+                "viewRotation",
+            },
         )
         ratio = _number(value.get("ratio"), "Maßstab")
         if not _MEASURE_MIN_RATIO <= ratio <= _MEASURE_MAX_RATIO:
@@ -573,10 +670,13 @@ def _normalize_annotation(value: Any, page_count: int) -> dict:
                 value["labelOffsetY"],
                 "Beschriftungsabstand",
             )
-        return normalized
+        return _with_view_rotation(value, normalized)
 
     if kind in _GEOMETRY_KINDS:
-        _only_keys(value, {"page", "kind", "color", "strokeWidth", "points"})
+        _only_keys(
+            value,
+            {"page", "kind", "color", "strokeWidth", "points", "viewRotation"},
+        )
         width = _positive_number(value.get("strokeWidth"), "Linienstärke")
         points = value.get("points")
         required = 1 if kind == "pen" else 2
@@ -584,13 +684,16 @@ def _normalize_annotation(value: Any, page_count: int) -> dict:
             raise _invalid("Die Geometrie-Anmerkung enthält zu wenige Punkte.")
         if kind != "pen" and len(points) != 2:
             raise _invalid("Diese Geometrie-Anmerkung benötigt genau zwei Punkte.")
-        return {
-            "page": page,
-            "kind": kind,
-            "color": color,
-            "strokeWidth": width,
-            "points": [_point(item, "Geometriepunkt") for item in points],
-        }
+        return _with_view_rotation(
+            value,
+            {
+                "page": page,
+                "kind": kind,
+                "color": color,
+                "strokeWidth": width,
+                "points": [_point(item, "Geometriepunkt") for item in points],
+            },
+        )
 
     if kind in {"text", "callout"}:
         allowed = {
@@ -604,6 +707,7 @@ def _normalize_annotation(value: Any, page_count: int) -> dict:
             "bold",
             "italic",
             "underline",
+            "viewRotation",
         }
         if kind == "callout":
             allowed.add("tip")
@@ -631,7 +735,7 @@ def _normalize_annotation(value: Any, page_count: int) -> dict:
         }
         if kind == "callout" and value.get("tip") is not None:
             result["tip"] = _point(value["tip"], "Sprechblasenspitze")
-        return result
+        return _with_view_rotation(value, result)
 
     raise _invalid("Die Art einer PDF-Anmerkung ist ungültig.")
 
@@ -639,6 +743,15 @@ def _normalize_annotation(value: Any, page_count: int) -> dict:
 def _only_keys(value: dict, allowed: set[str]) -> None:
     if any(not isinstance(key, str) or key not in allowed for key in value):
         raise _invalid("Eine PDF-Anmerkung enthält unbekannte Angaben.")
+
+
+def _with_view_rotation(value: dict, normalized: dict) -> dict:
+    if "viewRotation" in value:
+        normalized["viewRotation"] = _quarter_turn(
+            value["viewRotation"],
+            "Die Anmerkungsdrehung",
+        )
+    return normalized
 
 
 def _point(value: Any, label: str) -> dict[str, float]:
@@ -667,6 +780,12 @@ def _number(value: Any, label: str) -> float:
     if not math.isfinite(result):
         raise _invalid(f"{label} enthält keine gültige Zahl.")
     return result
+
+
+def _quarter_turn(value: Any, label: str) -> int:
+    if type(value) is not int or value not in {0, 90, 180, 270}:
+        raise _invalid(f"{label} muss 0, 90, 180 oder 270 Grad betragen.")
+    return value
 
 
 def _positive_number(value: Any, label: str) -> float:
@@ -704,26 +823,49 @@ def _page_geometry(page: DictionaryObject) -> _PageGeometry:
         or rotation not in {0, 90, 180, 270}
     ):
         raise _invalid("Die Seitengröße oder Seitendrehung der PDF-Datei ist ungültig.")
-    inverse = 1.0 / unit
+    return _geometry_for_rotation((x0, y0, x1, y1), unit, rotation)
+
+
+def _geometry_for_rotation(
+    crop: tuple[float, float, float, float],
+    user_unit: float,
+    rotation: int,
+) -> _PageGeometry:
+    x0, y0, x1, y1 = crop
+    inverse = 1.0 / user_unit
     if rotation == 0:
         transform = (inverse, 0.0, 0.0, -inverse, x0, y1)
-        width, height = (x1 - x0) * unit, (y1 - y0) * unit
+        width, height = (x1 - x0) * user_unit, (y1 - y0) * user_unit
     elif rotation == 90:
         transform = (0.0, inverse, inverse, 0.0, x0, y0)
-        width, height = (y1 - y0) * unit, (x1 - x0) * unit
+        width, height = (y1 - y0) * user_unit, (x1 - x0) * user_unit
     elif rotation == 180:
         transform = (-inverse, 0.0, 0.0, inverse, x1, y0)
-        width, height = (x1 - x0) * unit, (y1 - y0) * unit
+        width, height = (x1 - x0) * user_unit, (y1 - y0) * user_unit
     else:
         transform = (0.0, -inverse, -inverse, 0.0, x1, y1)
-        width, height = (y1 - y0) * unit, (x1 - x0) * unit
+        width, height = (y1 - y0) * user_unit, (x1 - x0) * user_unit
     return _PageGeometry(
-        (x0, y0, x1, y1),
-        unit,
+        crop,
+        user_unit,
         rotation,
         width,
         height,
         *transform,
+    )
+
+
+def _annotation_geometry(
+    geometry: _PageGeometry,
+    annotation: dict,
+) -> _PageGeometry:
+    view_rotation = annotation.get("viewRotation", 0)
+    if view_rotation == 0:
+        return geometry
+    return _geometry_for_rotation(
+        geometry.crop,
+        geometry.user_unit,
+        (geometry.rotation - view_rotation) % 360,
     )
 
 
@@ -735,7 +877,7 @@ def _add_editable_annotations(
     resources = _Resources("/BEGF0", "/BEGF1", "/BEGF2", "/BEGF3", "/BEGGS")
     for position, annotation in enumerate(annotations):
         page_index = annotation["page"] - 1
-        geometry = geometries[page_index]
+        geometry = _annotation_geometry(geometries[page_index], annotation)
         commands, viewport_bounds = _draw_annotation(annotation, geometry, resources)
         pdf_bounds = _pdf_bounds(geometry, viewport_bounds)
         min_x, min_y, max_x, max_y = pdf_bounds
@@ -797,7 +939,11 @@ def _flatten_annotations(
         page = writer.pages[page_index]
         resources = _install_page_resources(writer, page)
         chunks = [
-            _draw_annotation(annotation, geometries[page_index], resources)[0]
+            _draw_annotation(
+                annotation,
+                _annotation_geometry(geometries[page_index], annotation),
+                resources,
+            )[0]
             for annotation in page_annotations
         ]
         stream = DecodedStreamObject()

@@ -26,7 +26,7 @@
   justify-content: space-between;
   position: sticky;
   top: 0;
-  z-index: 2;
+  z-index: 4;
   padding: 14px 0 12px;
   background: #f3f6fa;
   font-size: 12px;
@@ -39,12 +39,13 @@
 
 .pdf-pages__thumbnail {
   display: flex;
-  width: 100%;
+  width: max-content;
+  max-width: 100%;
   min-height: 0;
   flex-direction: column;
   align-items: center;
   gap: 6px;
-  margin: 0 0 15px;
+  margin: 0;
   padding: 2px;
   border: 0;
   border-radius: 2px;
@@ -54,6 +55,49 @@
   font-size: 12px;
   cursor: pointer;
 }
+
+.pdf-pages__thumbnail-item {
+  display: grid;
+  justify-items: center;
+  position: relative;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 0 8px;
+}
+
+.pdf-pages__thumbnail-item::before,
+.pdf-pages__thumbnail-item::after {
+  position: absolute;
+  z-index: 3;
+  left: 3px;
+  right: 3px;
+  height: 3px;
+  border-radius: 2px;
+  background: #1971c2;
+  box-shadow: 0 0 0 1px #fff;
+  content: "";
+  opacity: 0;
+  pointer-events: none;
+}
+
+.pdf-pages__thumbnail-item::before { top: 0; }
+.pdf-pages__thumbnail-item::after { bottom: 0; }
+.pdf-pages__thumbnail-item[data-drop-edge="before"]::before,
+.pdf-pages__thumbnail-item[data-drop-edge="after"]::after { opacity: 1; }
+
+.pdf-pages__thumbnail-item.is-dragging .pdf-pages__thumbnail {
+  opacity: 0.48;
+}
+
+.pdf-pages__thumbnail-visual {
+  display: inline-grid;
+  justify-items: center;
+  position: relative;
+  max-width: 100%;
+}
+
+.pdf-pages__thumbnail[draggable="true"] { cursor: grab; }
+.pdf-pages__thumbnail-item.is-dragging .pdf-pages__thumbnail { cursor: grabbing; }
 
 .pdf-pages__thumbnail:hover,
 .pdf-pages__thumbnail:focus-visible,
@@ -68,6 +112,73 @@
 
 .pdf-pages__thumbnail[aria-current="page"] {
   font-weight: 750;
+}
+
+.pdf-pages__thumbnail-number {
+  min-width: 1.7em;
+  padding: 1px 5px;
+  border-radius: 999px;
+  line-height: 1.35;
+  text-align: center;
+}
+
+.pdf-pages__thumbnail[aria-current="page"] .pdf-pages__thumbnail-number {
+  background: #dcecff;
+}
+
+.pdf-pages__thumbnail-rotate {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  z-index: 2;
+  top: -7px;
+  right: -9px;
+  width: 29px;
+  height: 29px;
+  padding: 0;
+  border: 1px solid #aac0d7;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 2px 6px rgb(18 47 76 / 18%);
+  color: #285d97;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease, background 120ms ease, border-color 120ms ease;
+}
+
+.pdf-pages__thumbnail-rotate svg {
+  width: 15px;
+  height: 15px;
+}
+
+.pdf-pages__thumbnail-item:is(:hover, :focus-within, .is-active) .pdf-pages__thumbnail-rotate {
+  opacity: 1;
+}
+
+.pdf-pages__thumbnail-rail:has(.is-dragging) .pdf-pages__thumbnail-rotate {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.pdf-pages__thumbnail-rotate:enabled:is(:hover, :focus-visible) {
+  border-color: #2971bd;
+  background: #eef5ff;
+  color: #135ba6;
+}
+
+.pdf-pages__thumbnail-rotate:focus-visible {
+  outline: 2px solid #2971bd;
+  outline-offset: 2px;
+}
+
+.pdf-pages__thumbnail-rotate:disabled {
+  cursor: not-allowed;
+}
+
+.pdf-pages__thumbnail-item:is(:hover, :focus-within, .is-active) .pdf-pages__thumbnail-rotate:disabled,
+.pdf-pages__append:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
 }
 
 .pdf-pages__append {
@@ -98,6 +209,19 @@
 }
 
 .pdf-pages__append span svg.lucide { width: 26px; height: 26px; }
+
+.pdf-pages__rail-announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .pdf-pages__thumbnail-rail.is-file-over {
   background: #e6f0ff;
   outline: 2px dashed #2971bd;
@@ -326,6 +450,22 @@
   .pdf-pages__thumbnail:focus-visible,
   .pdf-pages__thumbnail[aria-current="page"] {
     color: #8dc3ff;
+  }
+
+  .pdf-pages__thumbnail[aria-current="page"] .pdf-pages__thumbnail-number {
+    background: #284a6c;
+  }
+
+  .pdf-pages__thumbnail-rotate {
+    border-color: #526d87;
+    background: #243b50;
+    color: #b8d9ff;
+  }
+
+  .pdf-pages__thumbnail-item::before,
+  .pdf-pages__thumbnail-item::after {
+    background: #8dc3ff;
+    box-shadow: 0 0 0 1px #1d3043;
   }
 
   .pdf-pages__viewport {

@@ -1,4 +1,5 @@
 import {
+  Fragment,
   memo,
   useCallback,
   useEffect,
@@ -7,12 +8,13 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type DragEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
 } from "react";
-import { Plus } from "lucide-react";
+import { PageRail } from "./PageRail";
+import { initialLayout, turnedSize, turnTransform, type PageEntry } from "./pageLayout";
+import type { PageChange } from "./editor";
 import type { PDFPageProxy } from "pdfjs-dist";
 import type { LoadedPdf, PdfAttachment } from "./pdfAttachments";
 import { OcrTextLayer } from "./OcrTextLayer";
@@ -44,6 +46,8 @@ export type PdfPagesNavigation = {
 export type PdfPagesProps = {
   data: Uint8Array;
   attachments?: PdfAttachment[];
+  layout?: PageEntry[];
+  onPageChange?: (change: PageChange) => boolean;
   ocrLayers?: Map<string, OcrPage>;
   onOcrReady?: (pages: OcrTarget[]) => void;
   onAppend?: (files: File[]) => void;
@@ -136,6 +140,7 @@ type PdfSurfaceProps = {
   loadedPdf: LoadedPdf;
   ocr?: OcrPage;
   sourcePage: number;
+  sheet: PageEntry;
   pageNumber: number;
   size: PageSize;
   scale: number;
@@ -152,6 +157,7 @@ const PdfSurface = memo(function PdfSurface({
   loadedPdf,
   ocr,
   sourcePage,
+  sheet,
   pageNumber,
   size,
   scale,
@@ -166,7 +172,8 @@ const PdfSurface = memo(function PdfSurface({
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
-  const [rendered, setRendered] = useState(false);
+  const [renderedRotation, setRenderedRotation] = useState<number | null>(null);
+  const numberRef = useLatest(pageNumber);
   const [isNear, setIsNear] = useState(false);
   useEffect(() => observe(surfaceRef.current!, setIsNear), [observe]);
 
@@ -180,7 +187,7 @@ const PdfSurface = memo(function PdfSurface({
 
   useEffect(() => {
     if (!isNear) {
-      setRendered(false);
+      setRenderedRotation(null);
       return;
     }
 
@@ -191,19 +198,19 @@ const PdfSurface = memo(function PdfSurface({
     let cancelled = false;
     let renderTask: ReturnType<PDFPageProxy["render"]> | null = null;
     let textLayer: { cancel: () => void; render: () => Promise<unknown> } | null = null;
-    setRendered(false);
+    setRenderedRotation(null);
 
     const render = async () => {
       const page = await loadedPdf.document.getPage(sourcePage);
       if (cancelled) return;
 
       const baseViewport = page.getViewport({ scale: 1 });
-      onGeometry(pageNumber, {
+      onGeometry(sheet.page, {
         width: baseViewport.width,
         height: baseViewport.height,
       });
 
-      const viewport = page.getViewport({ scale });
+      const viewport = page.getViewport({ scale, rotation: (page.rotate + sheet.rotation) % 360 });
       const cssPixels = Math.max(1, viewport.width * viewport.height);
       const deviceScale = Math.max(1, window.devicePixelRatio || 1);
       const outputScale = Math.min(deviceScale, Math.sqrt(MAX_CANVAS_PIXELS / cssPixels));
@@ -231,16 +238,22 @@ const PdfSurface = memo(function PdfSurface({
           textContentSource: page.streamTextContent({ includeMarkedContent: true }),
           viewport,
         });
+        // PDF.js lays selectable text out in the original, unrotated crop box.
+        textContainer.style.setProperty("--total-scale-factor", String(viewport.scale * page.userUnit));
+        const textSize = turnedSize(viewport.width, viewport.height, viewport.rotation);
+        textContainer.style.width = textSize.width + "px";
+        textContainer.style.height = textSize.height + "px";
+        textContainer.style.transform = turnTransform(viewport.width, viewport.height, viewport.rotation) ?? "";
         textPromise = textLayer.render();
       }
 
       await Promise.all([renderTask.promise, textPromise]);
-      if (!cancelled) setRendered(true);
+      if (!cancelled) setRenderedRotation(viewport.rotation);
     };
 
     void render().catch((error: unknown) => {
       if (cancelled || error instanceof loadedPdf.pdfjs.RenderingCancelledException) return;
-      onError(`PDF-Seite ${pageNumber} konnte nicht angezeigt werden.`);
+      onError(`PDF-Seite ${numberRef.current} konnte nicht angezeigt werden.`);
     });
 
     return () => {
@@ -251,7 +264,7 @@ const PdfSurface = memo(function PdfSurface({
       canvas.width = 0;
       canvas.height = 0;
     };
-  }, [isNear, loadedPdf, onError, onGeometry, pageNumber, sourcePage, scale, thumbnail]);
+  }, [isNear, loadedPdf, onError, onGeometry, numberRef, sheet.page, sheet.rotation, sourcePage, scale, thumbnail]);
 
   const style = {
     width: `${size.width * scale}px`,
@@ -264,15 +277,17 @@ const PdfSurface = memo(function PdfSurface({
       ref={setSurfaceRef}
       className={`pdf-pages__surface ${
         thumbnail ? "pdf-pages__thumbnail-surface" : "pdf-pages__page"
-      }${active ? " is-active" : ""}${rendered ? " is-rendered" : ""}`}
+      }${active ? " is-active" : ""}${renderedRotation !== null ? " is-rendered" : ""}`}
       data-pdf-page={pageNumber}
       data-pdf-thumb={thumbnail ? "" : undefined}
       style={style}
     >
       <canvas ref={canvasRef} className="pdf-pages__canvas" aria-hidden="true" />
       {!thumbnail ? <div ref={textLayerRef} className="textLayer" hidden={!!ocr} /> : null}
-      {isNear && ocr && <OcrTextLayer layer={ocr} width={size.width * scale} height={size.height * scale} />}
-      {isNear ? renderOverlay(pageNumber, size.width, size.height, scale, thumbnail) : null}
+      {isNear && ocr && renderedRotation !== null && <OcrTextLayer layer={ocr} rotation={renderedRotation} width={size.width * scale} height={size.height * scale} />}
+      {isNear && <Fragment key={sheet.rotation}>
+        {renderOverlay(pageNumber, size.width, size.height, scale, thumbnail)}
+      </Fragment>}
     </div>
   );
 });
@@ -286,51 +301,11 @@ type ZoomAnchor = {
   previousScale: number;
 };
 
-function ThumbnailRail({ railRef, onAppend, busy, children }: Pick<PdfPagesProps, "onAppend" | "busy"> & {
-  railRef: RefObject<HTMLElement | null>; children: ReactNode;
-}) {
-  const input = useRef<HTMLInputElement>(null);
-  const [over, setOver] = useState(false);
-  const enabled = !!onAppend && !busy;
-  function dragOver(event: DragEvent) {
-    if (!event.dataTransfer.types.includes("Files")) return;
-    event.preventDefault();
-    event.stopPropagation();
-    event.dataTransfer.dropEffect = enabled ? "copy" : "none";
-    setOver(enabled);
-  }
-  return (
-    <aside ref={railRef} className={"pdf-pages__thumbnail-rail" + (over && enabled ? " is-file-over" : "")}
-      aria-label="Seitenvorschau" onDragEnter={dragOver} onDragOver={dragOver}
-      onDragLeave={event => {
-        if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setOver(false);
-      }}
-      onDrop={event => {
-        event.preventDefault();
-        event.stopPropagation();
-        setOver(false);
-        if (enabled && event.dataTransfer.files.length) onAppend(Array.from(event.dataTransfer.files));
-      }}>
-      {children}
-      {onAppend && <>
-        <input ref={input} hidden type="file" accept=".pdf,application/pdf" multiple disabled={busy}
-          onChange={event => {
-            const files = Array.from(event.currentTarget.files ?? []);
-            event.currentTarget.value = "";
-            if (files.length) onAppend(files);
-          }} />
-        <button type="button" className="pdf-pages__append" disabled={busy} onClick={() => input.current?.click()}
-          title="PDF auswählen oder hierher ziehen">
-          <span><Plus aria-hidden="true" /></span>PDF anhängen
-        </button>
-      </>}
-    </aside>
-  );
-}
-
 export function PdfPages({
   data,
   attachments,
+  layout,
+  onPageChange,
   ocrLayers,
   onOcrReady,
   onAppend,
@@ -350,12 +325,20 @@ export function PdfPages({
   const [pageSizes, setPageSizes] = useState<PageSize[]>([]);
   // PDF.js addresses pages per file. Navigation and annotations always use the
   // continuous page numbers of the combined document.
-  const pages = useMemo(() => {
+  const sourcePages = useMemo(() => {
     if (!loadedPdf) return [];
     return [loadedPdf, ...(attachments ?? [])].flatMap(pdf =>
       Array.from({ length: pdf.document.numPages }, (_, index) => ({ pdf, sourcePage: index + 1 })),
     );
   }, [loadedPdf, attachments]);
+  const pages = useMemo(() => !sourcePages.length ? [] :
+    (layout ?? initialLayout(sourcePages.length)).map(sheet => ({
+      ...sourcePages[sheet.page - 1], sheet, rotation: sheet.rotation,
+    })), [sourcePages, layout]);
+  const sizes = useMemo(() => pages.map(({ sheet, pdf }) => {
+    const size = pageSizes[sheet.page - 1] ?? pdf.firstSize;
+    return sheet.rotation % 180 ? turnedSize(size.width, size.height, sheet.rotation) : size;
+  }), [pages, pageSizes]);
   const pageCount = pages.length;
   const [activePage, setActivePage] = useState(1);
   const [loading, setLoading] = useState(true);
@@ -417,7 +400,7 @@ export function PdfPages({
     };
   }, [data, onErrorRef]);
 
-  const firstSize = loadedPdf?.firstSize ?? { width: 595, height: 842 };
+  const firstSize = sizes[0] ?? { width: 595, height: 842 };
   const actualZoom = useMemo(() => {
     if (typeof zoom === "number") return clamp(zoom, MIN_ZOOM, MAX_ZOOM);
     if (viewportSize.width <= 0 || viewportSize.height <= 0) return 1;
@@ -477,6 +460,9 @@ export function PdfPages({
     else thumbnailElementsRef.current.delete(page);
   }, []);
 
+  // At low zoom several sheets may fit. Keep an explicitly selected sheet
+  // active until the user actually scrolls away from the navigation target.
+  const navigationTop = useRef<number | null>(null);
   const goTo = useCallback(
     (requestedPage: number) => {
       if (pageCount <= 0) return;
@@ -490,14 +476,32 @@ export function PdfPages({
         left: Math.max(0, element.offsetLeft + element.offsetWidth / 2 - viewport.clientWidth / 2),
         behavior: "instant",
       });
+      navigationTop.current = viewport.scrollTop;
     },
     [pageCount],
   );
 
   const previousCount = useRef(0);
   useLayoutEffect(() => {
-    if (pages.length) onOcrReadyRef.current?.(pages);
-  }, [pages, onOcrReadyRef]);
+    if (sourcePages.length) onOcrReadyRef.current?.(sourcePages);
+  }, [sourcePages, onOcrReadyRef]);
+
+  const requestedPage = useRef<number | null>(null);
+  const previousPages = useRef(pages);
+  function applyChange(change: PageChange) {
+    if (onPageChange?.(change)) requestedPage.current = change.kind === "move" ? change.to : change.page;
+  }
+
+  useLayoutEffect(() => {
+    const previous = previousPages.current;
+    previousPages.current = pages;
+    if (previous === pages || previous.length !== pageCount || !pageCount) return;
+    // Keep the same physical sheet in view on undo/redo as well.
+    const activeId = previous[activePage - 1]?.sheet.page;
+    const target = requestedPage.current ?? (pages.findIndex(p => p.sheet.page === activeId) + 1);
+    requestedPage.current = null;
+    if (target) goTo(target);
+  }, [pages, pageCount, activePage, goTo]);
 
   useLayoutEffect(() => {
     const previous = previousCount.current;
@@ -522,7 +526,8 @@ export function PdfPages({
           if (entry.isIntersecting) visible.set(page, entry);
           else visible.delete(page);
         }
-        if (visible.size === 0) return;
+        if (visible.size === 0 || navigationTop.current === viewport.scrollTop) return;
+        navigationTop.current = null;
         const viewportCenter = viewport.getBoundingClientRect().top + viewport.clientHeight / 2;
         const best = [...visible.entries()].sort(([, left], [, right]) => {
           const areaDifference =
@@ -541,7 +546,7 @@ export function PdfPages({
     );
     for (const element of pageElementsRef.current.values()) observer.observe(element);
     return () => observer.disconnect();
-  }, [loadedPdf, pageCount]);
+  }, [pages, pageCount]);
 
   useEffect(() => {
     if (!showThumbnails) return;
@@ -576,7 +581,7 @@ export function PdfPages({
     [activePage, pageScale],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const navigation: PdfPagesNavigation = { goTo, anchorZoom, pages };
     navigationRef.current = navigation;
     return () => {
@@ -665,43 +670,33 @@ export function PdfPages({
       aria-busy={loading}
     >
       {showThumbnails && loadedPdf ? (
-        <ThumbnailRail railRef={thumbnailRailRef} onAppend={onAppend} busy={busy}>
-          <div className="pdf-pages__thumbnail-heading">
-            <strong>Seiten</strong>
-            <span>{pageCount}</span>
-          </div>
-          {pages.map(({ pdf, sourcePage }, index) => {
-            const pageNumber = index + 1;
-            const size = pageSizes[index] ?? pdf.firstSize;
-            const thumbnailScale = Math.min(104 / size.width, 138 / size.height);
+        <PageRail railRef={thumbnailRailRef} onAppend={onAppend} busy={busy}
+          onMove={onPageChange ? (from, to) => applyChange({ kind: "move", from, to }) : undefined}
+          onRotate={onPageChange ? page => applyChange({ kind: "rotate", page }) : undefined}
+          activePage={activePage} pageCount={pageCount} goTo={goTo}
+          pageKey={page => pages[page - 1].sheet.page}
+          registerThumbnail={registerThumbnailElement}
+          renderThumbnail={pageNumber => {
+            const { pdf, sourcePage, sheet } = pages[pageNumber - 1];
+            const size = sizes[pageNumber - 1];
             return (
-              <button
-                key={pageNumber}
-                type="button"
-                className="pdf-pages__thumbnail"
-                aria-label={`Seite ${pageNumber}`}
-                aria-current={activePage === pageNumber ? "page" : undefined}
-                onClick={() => goTo(pageNumber)}
-              >
-                <PdfSurface
-                  loadedPdf={pdf}
-                  sourcePage={sourcePage}
-                  pageNumber={pageNumber}
-                  size={size}
-                  scale={thumbnailScale}
-                  thumbnail
-                  observe={observeThumbnail}
-                  active={activePage === pageNumber}
-                  onGeometry={updateGeometry}
-                  onError={reportRenderError}
-                  renderOverlay={renderCurrentOverlay}
-                  registerElement={registerThumbnailElement}
-                />
-                <span>{pageNumber}</span>
-              </button>
+              <PdfSurface
+                loadedPdf={pdf}
+                sheet={sheet}
+                sourcePage={sourcePage}
+                pageNumber={pageNumber}
+                size={size}
+                scale={Math.min(104 / size.width, 138 / size.height)}
+                thumbnail
+                observe={observeThumbnail}
+                active={activePage === pageNumber}
+                onGeometry={updateGeometry}
+                onError={reportRenderError}
+                renderOverlay={renderCurrentOverlay}
+              />
             );
-          })}
-        </ThumbnailRail>
+          }}
+        />
       ) : null}
 
       <div
@@ -714,13 +709,14 @@ export function PdfPages({
       >
         {loadedPdf ? (
           <div className="pdf-pages__sheets">
-            {pages.map(({ pdf, sourcePage }, index) => (
+            {pages.map(({ pdf, sourcePage, sheet }, index) => (
               <PdfSurface
-                key={index + 1}
+                key={sheet.page}
+                sheet={sheet}
                 loadedPdf={pdf}
                 sourcePage={sourcePage}
                 pageNumber={index + 1}
-                size={pageSizes[index] ?? pdf.firstSize}
+                size={sizes[index]}
                 scale={pageScale}
                 ocr={ocrLayers?.get(ocrKey({ pdf, sourcePage }))}
                 thumbnail={false}
