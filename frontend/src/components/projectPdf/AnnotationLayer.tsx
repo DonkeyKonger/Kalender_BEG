@@ -185,6 +185,11 @@ export function AnnotationLayer(props: Props) {
     }
   }
 
+  function cancelGesture() {
+    gesture.current = null;
+    setPreview(null);
+  }
+
   const editing = writing && preview && isNote(preview.value) ? preview.value : writing?.value;
   const display = preview || (writing ? { index: writing.index, value: writing.value } : null);
   const shown = display ? [...entries.filter(a => a.index !== display.index), display] : entries;
@@ -208,7 +213,8 @@ export function AnnotationLayer(props: Props) {
   };
   return <div ref={root} className="pp-annotations" data-mode={thumbnail ? "hand" : tool} data-scale={scale}
     onPointerDown={begin} onPointerMove={event => update(event, false)} onPointerUp={event => update(event, true)}
-    onPointerCancel={() => { gesture.current = null; setPreview(null); }}
+    onPointerCancel={cancelGesture}
+    onContextMenu={tool === "select" ? undefined : cancelGesture}
     onDoubleClick={event => {
       if (tool !== "select" || thumbnail || writing) return;
       const hit = (event.target as Element).closest<SVGGElement>("[data-annotation]");

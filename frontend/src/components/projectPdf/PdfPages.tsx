@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
@@ -655,10 +656,11 @@ export function PdfPages({
     event.currentTarget.scrollTop = drag.top - (event.clientY - drag.y);
   }, []);
 
-  const finishDrag = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    if (dragRef.current?.pointerId !== event.pointerId) return;
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
+  const finishDrag = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || ("pointerId" in event && event.pointerId !== drag.pointerId)) return;
+    if (event.currentTarget.hasPointerCapture(drag.pointerId)) {
+      event.currentTarget.releasePointerCapture(drag.pointerId);
     }
     dragRef.current = null;
     setDragging(false);
@@ -706,6 +708,7 @@ export function PdfPages({
         onPointerMove={handlePointerMove}
         onPointerUp={finishDrag}
         onPointerCancel={finishDrag}
+        onContextMenu={finishDrag}
       >
         {loadedPdf ? (
           <div className="pdf-pages__sheets">

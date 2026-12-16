@@ -1,4 +1,4 @@
-import { createContext, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent } from "react";
+import { createContext, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
 import { ChevronDown, ChevronUp, History, LoaderCircle, RotateCcw, X } from "lucide-react";
 import { loadCompatiblePdfJs } from "../../lib/pdfJsCompatibility";
 import type { ProjectFolderDocumentItem } from "../../types/site";
@@ -34,6 +34,12 @@ type ViewerProps = {
 
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : "Die PDF-Anfrage ist fehlgeschlagen.";
+}
+
+// On macOS Control-click starts with a primary pointerdown, before contextmenu.
+// In particular, the eraser must never act on that first event.
+function macControlClick(event: MouseEvent) {
+  return event.button === 0 && event.ctrlKey && navigator.platform.startsWith("Mac");
 }
 
 // Portal events otherwise reach the upload target of the project folder underneath.
@@ -198,8 +204,8 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
     setTool(next);
   }
 
-  function highlight() {
-    if (!marking) return;
+  function highlight(event: MouseEvent) {
+    if (!marking || event.button !== 0 || macControlClick(event)) return;
     const marks = selectedTextMarks(dialog.current!, prefs.marker);
     if (marks.length) setEdit(record(edit, [...edit.items, ...marks]));
   }
@@ -365,6 +371,12 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
 
   return <dialog ref={dialog} className="project-pdf-viewer" aria-label={"PDF " + item.name}
     onDragEnter={blockFolderDrop} onDragOver={blockFolderDrop} onDragLeave={blockFolderDrop} onDrop={blockFolderDrop}
+    onContextMenu={event => {
+      if (!source || busy || tool === "select" || (event.button !== 2 && !event.ctrlKey)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      selectTool("select");
+    }}
     onKeyDown={keyDown} onCancel={event => {
       // Canceling the attachment picker also bubbles a cancel event to this dialog.
       if (event.target !== event.currentTarget) return;
@@ -401,6 +413,7 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
       {dirty && <span>Vor der Wiederherstellung bitte Änderungen am Original sichern oder verwerfen.</span>}
     </div>}
     <div className={marking ? "pp-body is-marking" : "pp-body"} onMouseUp={highlight}
+      onPointerDownCapture={event => { if (macControlClick(event)) event.stopPropagation(); }}
       style={marking ? { "--pp-marker": prefs.marker } as CSSProperties : undefined}>
       {source ? <Overlay.Provider value={renderOverlay}><Pages key={preview ? "version" : "current"}
         data={preview?.file.data ?? source.data} showThumbnails={thumbnails}

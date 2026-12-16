@@ -411,6 +411,22 @@ test("clicking any active PDF tool returns to the pointer, including the drawing
   }
 });
 
+test("a right-click during drawing cancels the stroke before the primary button is released", () => {
+  for (const tool of ["pen", "line", "arrow", "rectangle", "ellipse", "callout"]) {
+    const changes = [];
+    const [root] = layerElements({ tool, prefs: annotations.defaults, selected: -1,
+      onDraft: draft => changes.push(draft), onChange: item => changes.push(item) });
+    root.props.ref.current = { getBoundingClientRect: () => ({ left: 0, top: 0 }), setPointerCapture() {} };
+    const pointer = { button: 0, pointerId: 1, clientX: 20, clientY: 20, target: { closest: () => null },
+      preventDefault() {}, stopPropagation() {} };
+    root.props.onPointerDown(pointer);
+    root.props.onPointerMove({ ...pointer, clientX: 80, clientY: 90 });
+    root.props.onContextMenu({ button: 2, buttons: 3 });
+    root.props.onPointerUp({ ...pointer, clientX: 120, clientY: 100 });
+    assert.deepEqual(changes, [], tool);
+  }
+});
+
 test("editing a selected annotation does not make its style mode the active tool", () => {
   const calls = [];
   const nodes = elements(PdfToolbar({ tool: "select", mode: "text", prefs: annotations.defaults, onTool: key => calls.push(key) }));

@@ -21,6 +21,14 @@ test("the viewer ignores a cancel event bubbling from the PDF attachment picker"
   assert.match(cancel, /if \(event\.target !== event\.currentTarget\) return;\s*event\.preventDefault\(\)/);
 });
 
+test("right-click uses the usual tool switch and leaves the pointer's native context menu available", () => {
+  const menu = viewerSource.match(/onContextMenu=\{event => \{([^}]*)\}/)?.[1] ?? "";
+  assert.match(menu, /tool === "select".*return;/);
+  assert.match(menu, /event\.preventDefault\(\)[\s\S]*selectTool\("select"\)/);
+  assert.match(viewerSource, /onPointerDownCapture=.*macControlClick\(event\).*stopPropagation\(\)/);
+  assert.match(viewerSource, /if \(!marking \|\| event\.button !== 0 \|\| macControlClick\(event\)\) return;/);
+});
+
 test("continuous pages and thumbnails render only near their scroll viewport", () => {
   assert.match(componentSource, /new IntersectionObserver/);
   assert.match(componentSource, /usePageObserver\(thumbnailRailRef, "450px 0px"\)/);
