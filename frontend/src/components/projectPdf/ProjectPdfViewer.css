@@ -258,8 +258,7 @@ html:has(.project-pdf-viewer[open]) { overflow: hidden; }
 .pp-annotations[data-mode=select] g:is([data-kind=text], [data-kind=callout]) { cursor: default; }
 .pp-annotations[data-mode=measure] .pp-artwork { z-index: 3; pointer-events: none; }
 .pp-annotations[data-mode=measure] g[data-kind=measure] { pointer-events: visiblePainted; cursor: pointer; }
-.pp-annotations:is([data-mode=select], [data-mode=measure]) .pp-measure-label { cursor: ns-resize; }
-.pp-annotations:is([data-mode=select], [data-mode=measure]) [data-sideways=true] .pp-measure-label { cursor: ew-resize; }
+.pp-annotations:is([data-mode=select], [data-mode=measure]) .pp-measure-label { cursor: var(--measure-cursor, ns-resize); }
 /* Once a start point is set, the next click must also work over an existing line. */
 .pp-annotations > .pp-measure-input[data-drawing=true] { z-index: 4; }
 .pp-annotations[data-mode=erase] g[data-annotation] { cursor: pointer; }

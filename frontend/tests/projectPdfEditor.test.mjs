@@ -278,25 +278,28 @@ test("Shift locks a distance to the dominant axis and short labels stay inside t
   assert.ok(!layout.line.includes("NaN"));
 });
 
-test("moving a label starts at its displayed height, respects page edges and never changes the line", () => {
+test("moving a dimension starts at its displayed label and preserves the anchors and measured length", () => {
   const short = { kind: "measure", ratio: 50, points: [{ x: 70, y: 80 }, { x: 80, y: 80 }] };
   for (const scale of [0.8, 2, 4]) {
     const layout = v => measurement.measureLayout(v, 200, 300, measurement.measureFactor(scale));
-    const move = (v, dy) => measurement.moveMeasureLabel(v, dy, 200, 300, scale);
+    const move = (v, dy) => measurement.moveDimension(v, 0, dy, 200, 300, scale, true);
     const original = layout(short);
     const above = move(short, -10);
-    assert.deepEqual(layout(above), { ...original, y: original.y - 10 });
+    assert.equal(layout(above).y, original.y - 10);
+    assert.equal(layout(above).label, original.label);
+    assert.ok(layout(above).line.startsWith(`M70 ${layout(above).y} L80 ${layout(above).y} `));
     assert.strictEqual(above.points, short.points);
     const below = move(above, 50);
-    assert.deepEqual(layout(below), { ...original, y: original.y + 40 });
-    assert.equal(layout({ ...below, labelOffsetY: 0 }).y, 80);
+    assert.equal(layout(below).y, original.y + 40);
+    assert.equal(layout(below).extensions, `M70 80 L70 ${layout(below).y} M80 80 L80 ${layout(below).y}`);
+    assert.equal(layout({ ...below, dimensionOffset: 0 }).y, 80);
     const margin = 1 + 8 * measurement.measureFactor(scale);
     assert.ok(Math.abs(layout(move(short, -1000)).y - margin) < 1e-8);
     assert.equal(layout(move(short, 1000)).y, 300 - margin);
   }
 });
 
-test("the ruler and pointer both move only the label vertically and adjust both endpoints independently", () => {
+test("ruler and pointer move the dimension line with the label and edit the actual endpoints independently", () => {
   const value = { page: 1, kind: "measure", ratio: 50, color: "#07834d",
     points: [{ x: 50, y: 100 }, { x: 250, y: 100 }] };
   for (const tool of ["select", "measure"]) {
@@ -317,8 +320,12 @@ test("the ruler and pointer both move only the label vertically and adjust both 
     assert.equal(changes.length, 0);
     root.props.onPointerUp(pointer(180, 73));
     assert.deepEqual(selections, [0]);
-    const moved = { ...value, labelOffsetY: -30 };
+    const moved = { ...value, dimensionOffset: -30 };
     assert.deepEqual(changes, [[moved, 0]]);
+    const layout = measurement.measureLayout(moved, 400, 600);
+    assert.equal(layout.extensions, "M50 100 L50 70 M250 100 L250 70");
+    assert.ok(layout.line.startsWith("M50 70 L250 70 "));
+    assert.deepEqual([layout.x, layout.y], [150, 70]);
     root.props.onPointerDown(pointer(52, 100));
     root.props.onPointerUp(pointer(52, 100));
     assert.equal(changes.length, 1, "clicking a tick must not change the measurement");
@@ -333,12 +340,54 @@ test("the ruler and pointer both move only the label vertically and adjust both 
       const adjusted = changes.at(-1)[0];
       assert.deepEqual(adjusted.points[i], { x: x + 20, y });
       assert.deepEqual(adjusted.points[1 - i], value.points[1 - i]);
-      assert.equal(adjusted.labelOffsetY, -30);
+      assert.equal(adjusted.dimensionOffset, -30);
       assert.equal(measurement.measureLayout(adjusted, 400, 600).label, i === 0 ? "3,2 m" : "3,9 m");
     }
     assert.equal(changes.length, 3);
-    assert.ok(!layerElements({ ...props, selected: 0, thumbnail: true }).some(node => node.type === "circle"));
+    const grip = selected.find(node => node.props.onStart);
+    grip.props.onStart(pointer(256, 70));
+    selected[0].props.onPointerMove(pointer(260, 100));
+    assert.equal(changes.length, 3, "the grip drag creates a single undo entry at pointer up");
+    selected[0].props.onPointerUp(pointer(266, 120));
+    assert.deepEqual(changes[3], [{ ...value, dimensionOffset: 20 }, 0]);
+    const thumbnail = layerElements({ ...props, selected: 0, thumbnail: true });
+    assert.ok(!thumbnail.some(node => node.type === "circle" || node.props.onStart));
   }
+});
+
+test("normal projection handles vertical, reversed, diagonal and rotated dimensions", () => {
+  const horizontal = { kind: "measure", ratio: 50, points: [{ x: 50, y: 80 }, { x: 200, y: 80 }] };
+  const drag = (m, dx, dy) => measurement.moveDimension(m, dx, dy, 400, 300, 2, true);
+  const layout = m => measurement.measureLayout(m, 400, 300);
+  const reversed = { ...horizontal, points: [...horizontal.points].reverse() };
+  const vertical = { ...horizontal, points: [{ x: 100, y: 80 }, { x: 100, y: 230 }] };
+  assert.strictEqual(drag(vertical, 0, 60), vertical, "dragging along the measured segment has no effect");
+  assert.equal(layout(drag(vertical, 42, 60)).extensions, "M100 80 L142 80 M100 230 L142 230");
+  assert.equal(layout(drag(reversed, 72, 15)).extensions, "M200 80 L200 95 M50 80 L50 95");
+  assert.equal(measurement.dimensionCursor(vertical), "ew-resize");
+  assert.equal(measurement.dimensionCursor({ ...vertical, viewRotation: 90 }), "ns-resize");
+  const diagonal = { ...horizontal, points: [{ x: 50, y: 100 }, { x: 250, y: 250 }] };
+  const moved = drag(diagonal, -30, 40);
+  assert.equal(moved.dimensionOffset, 50);
+  assert.equal(layout(moved).extensions, "M50 100 L20 140 M250 250 L220 290");
+  assert.equal(layout(moved).label, layout(diagonal).label);
+  const limited = drag(diagonal, -120, 160);
+  assert.equal(limited.dimensionOffset, 62.5);
+  assert.equal(layout(limited).extensions, "M50 100 L12.5 150 M250 250 L212.5 300");
+});
+
+test("old labels stay unchanged until dragged, and the grip starts on the dimension line", () => {
+  const old = { kind: "measure", ratio: 50, labelOffsetY: 24, points: [{ x: 30, y: 60 }, { x: 208, y: 60 }] };
+  const original = measurement.measureLayout(old, 400, 300);
+  assert.equal(original.y, 84);
+  assert.ok(original.line.startsWith("M30 60 L208 60 "));
+  assert.equal(original.extensions, "");
+  const moved = measurement.moveDimension(old, 0, 20, 400, 300, 2, true);
+  assert.equal(moved.dimensionOffset, 44);
+  assert.ok(!("labelOffsetY" in moved));
+  assert.equal(old.labelOffsetY, 24);
+  assert.equal(measurement.moveDimension(old, 0, 20, 400, 300, 2, false).dimensionOffset, 20);
+  assert.strictEqual(measurement.moveDimension(old, 300, 0, 400, 300, 2, true), old);
 });
 
 test("clicking any active PDF tool returns to the pointer, including the drawing button and menu", () => {

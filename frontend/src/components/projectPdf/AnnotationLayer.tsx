@@ -5,8 +5,8 @@ import {
   type Annotation, type Measurement, type Note, type Point, type Preferences, type Shape, type Tool,
 } from "./annotations";
 import type { Draft } from "./editor";
-import { MeasurementInput, MeasurementMark } from "./MeasurementLayer";
-import { measureEnd, moveMeasureLabel } from "./measurement";
+import { DimensionGrip, MeasurementInput, MeasurementMark } from "./MeasurementLayer";
+import { measureEnd, moveDimension } from "./measurement";
 import { turnedSize, turnStyle, turnTransform, unturnPoint } from "./pageLayout";
 
 export type Entry = { index: number; value: Annotation };
@@ -20,7 +20,7 @@ type Props = {
 };
 type Gesture = {
   id: number; start: Point; index: number; original: Annotation;
-  action: "draw" | "move" | "resize" | "tip" | "first" | "last" | "label";
+  action: "draw" | "move" | "resize" | "tip" | "first" | "last" | "label" | "offset";
 };
 
 function Drawing({ shape }: { shape: Shape }) {
@@ -140,11 +140,11 @@ export function AnnotationLayer(props: Props) {
     const { start: a, original: item, index, action } = g;
     const b = mouse(event, item.viewRotation), dx = b.x - a.x, dy = b.y - a.y;
     const { width: itemWidth, height: itemHeight } = pageSize(item);
-    const distance = action === "label" ? Math.abs(dy) : Math.hypot(dx, dy);
+    const distance = Math.hypot(dx, dy);
     let next: Annotation = item;
     if (action === "move") next = move(item, dx, dy, itemWidth, itemHeight);
-    else if (item.kind === "measure" && action === "label") {
-      next = moveMeasureLabel(item, dy, itemWidth, itemHeight, scale);
+    else if (item.kind === "measure" && (action === "label" || action === "offset")) {
+      next = moveDimension(item, dx, dy, itemWidth, itemHeight, scale, action === "label");
     } else if (item.kind === "measure") {
       const first = action === "first";
       const fixed = item.points[first ? 1 : 0];
@@ -172,7 +172,7 @@ export function AnnotationLayer(props: Props) {
     if (!final) { setPreview({ value: next, index }); return; }
     gesture.current = null;
     setPreview(null);
-    if (action === "label" && next === item) return;
+    if ((action === "label" || action === "offset") && next === item) return;
     if (next.kind === "measure" && (action === "first" || action === "last")) {
       const [p, q] = next.points;
       if (Math.hypot(q.x - p.x, q.y - p.y) * scale < 1) return;
@@ -224,15 +224,17 @@ export function AnnotationLayer(props: Props) {
       </svg>}
     <svg className="pp-artwork" viewBox={"0 0 " + width + " " + height} preserveAspectRatio="none" aria-hidden="true">
       {shown.map(({ index, value }) => value.kind !== "highlight" && <g key={index} data-annotation={index} data-kind={value.kind}
-        data-sideways={Boolean((value.viewRotation ?? 0) % 180)} transform={turnTransform(width, height, value.viewRotation)}>
+        transform={turnTransform(width, height, value.viewRotation)}>
         {value.kind === "measure"
           ? <MeasurementMark value={value} {...pageSize(value)} scale={thumbnail ? 1 : scale} />
           : <Artwork value={value} editing={Boolean(writing && writing.index === index)} />}
         {canMoveNotes && isNote(value) && noteEdge(value, index)}
       </g>)}
       {focused && <g transform={turnTransform(width, height, focused.viewRotation)}>
+        {focused.kind === "measure" && <DimensionGrip value={focused} {...pageSize(focused)} scale={scale}
+          onStart={event => start(event, focused, selected, "offset")} />}
         {focused.kind === "measure" ? focused.points.map((p, i) => <circle key={i} cx={p.x} cy={p.y}
-          r={5 / scale} pointerEvents="all" fill="white" stroke="#1564b9" strokeWidth={1.5 / scale}
+          r={5 / scale} pointerEvents="all" fill="white" stroke="#168ced" strokeWidth={1.5 / scale}
           cursor="crosshair" onPointerDown={event => {
             if (event.button === 0) start(event, focused, selected, i === 0 ? "first" : "last");
           }}><title>{i === 0 ? "Startpunkt verschieben" : "Endpunkt verschieben"}</title></circle>)

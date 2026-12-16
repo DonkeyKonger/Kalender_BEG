@@ -6,7 +6,9 @@ type Base = { page: number; color: string; viewRotation?: number };
 export type Mark = Base & { kind: "highlight"; rects: Box[] };
 export type Measurement = Base & {
   kind: "measure"; ratio: number; points: Point[];
-  // Signed distance from the line midpoint in PDF points. Omitted for automatic placement.
+  // Signed distance normal to the two fixed measurement points, in PDF points.
+  dimensionOffset?: number;
+  // Older documents positioned just the label, vertically.
   labelOffsetY?: number;
 };
 export type Shape = Base & {

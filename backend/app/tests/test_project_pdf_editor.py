@@ -595,6 +595,7 @@ def test_measurement_roundtrip_computes_label_without_accepting_one_from_client(
     _, restored = split_pdf(rendered)
     assert restored == [annotation]
     assert "labelOffsetY" not in restored[0]
+    assert "dimensionOffset" not in restored[0]
 
 
 def test_measurement_label_offset_roundtrips_and_fixed_export_keeps_measure_and_stroke():
@@ -654,6 +655,30 @@ def test_measurement_label_offset_is_strictly_validated(offset):
 
 
 @pytest.mark.parametrize(
+    "offset",
+    [False, None, "12", float("inf"), float("-inf"), float("nan")],
+)
+def test_measurement_dimension_offset_is_strictly_validated(offset):
+    annotation = {**_measure(), "dimensionOffset": offset}
+
+    with pytest.raises(HTTPException) as raised:
+        render_pdf(_base_pdf(), [annotation], flatten=False)
+
+    assert raised.value.status_code == 422
+    assert "Maßlinienversatz" in str(raised.value.detail)
+
+
+def test_measurement_dimension_and_label_offsets_are_mutually_exclusive():
+    annotation = {**_measure(), "dimensionOffset": 10, "labelOffsetY": 10}
+
+    with pytest.raises(HTTPException) as raised:
+        render_pdf(_base_pdf(), [annotation], flatten=False)
+
+    assert raised.value.status_code == 422
+    assert "nicht gemeinsam" in str(raised.value.detail)
+
+
+@pytest.mark.parametrize(
     "change",
     [
         {"points": [{"x": 10, "y": 10}]},
@@ -687,6 +712,11 @@ def test_measurement_layout_uses_exact_width_ticks_and_short_line_offsets():
     assert long_layout.box[0] + long_layout.box[2] / 2 == pytest.approx(
         (_measure()["points"][0]["x"] + _measure()["points"][1]["x"]) / 2
     )
+    assert long_layout.line == (
+        project_pdf_editor._Point(**_measure()["points"][0]),
+        project_pdf_editor._Point(**_measure()["points"][1]),
+    )
+    assert long_layout.extensions == ()
     for start, end in long_layout.ticks:
         assert ((end.x - start.x) ** 2 + (end.y - start.y) ** 2) ** 0.5 == pytest.approx(8)
 
@@ -728,6 +758,201 @@ def test_measurement_layout_uses_exact_width_ticks_and_short_line_offsets():
     above_page = {**short_middle, "labelOffsetY": -10_000}
     assert project_pdf_editor._measure_layout(below_page, geometry).box[1] + 8 == 391
     assert project_pdf_editor._measure_layout(above_page, geometry).box[1] + 8 == 9
+
+
+@pytest.mark.parametrize(
+    ("points", "offset", "expected_line", "expected_tick"),
+    [
+        (
+            [{"x": 80, "y": 50}, {"x": 90, "y": 50}],
+            20,
+            ((80, 70), (90, 70)),
+            (2**0.5 * 2, -(2**0.5) * 2),
+        ),
+        (
+            [{"x": 100, "y": 50}, {"x": 100, "y": 150}],
+            20,
+            ((80, 50), (80, 150)),
+            (2**0.5 * 2, 2**0.5 * 2),
+        ),
+        (
+            [{"x": 50, "y": 50}, {"x": 150, "y": 150}],
+            10 * 2**0.5,
+            ((40, 60), (140, 160)),
+            (4, 0),
+        ),
+    ],
+)
+def test_dimension_measurement_moves_line_parallel_with_diagonal_ticks(
+    points,
+    offset,
+    expected_line,
+    expected_tick,
+):
+    geometry = project_pdf_editor._page_geometry(PdfReader(BytesIO(_base_pdf())).pages[0])
+    base = {**_measure(ratio=1), "points": points}
+    annotation = {**base, "dimensionOffset": offset}
+
+    layout = project_pdf_editor._measure_layout(annotation, geometry)
+    old_layout = project_pdf_editor._measure_layout(base, geometry)
+
+    for actual, expected in zip(layout.line, expected_line, strict=True):
+        assert (actual.x, actual.y) == pytest.approx(expected)
+    assert layout.extensions == (
+        (project_pdf_editor._Point(**points[0]), layout.line[0]),
+        (project_pdf_editor._Point(**points[1]), layout.line[1]),
+    )
+    assert layout.label == old_layout.label
+    assert layout.box[0] + layout.box[2] / 2 == pytest.approx(
+        (expected_line[0][0] + expected_line[1][0]) / 2
+    )
+    assert layout.box[1] + layout.box[3] / 2 == pytest.approx(
+        (expected_line[0][1] + expected_line[1][1]) / 2
+    )
+    for center, tick in zip(layout.line, layout.ticks, strict=True):
+        assert ((tick[0].x + tick[1].x) / 2, (tick[0].y + tick[1].y) / 2) == pytest.approx(
+            (center.x, center.y)
+        )
+        assert (tick[1].x - center.x, tick[1].y - center.y) == pytest.approx(expected_tick)
+
+
+def test_dimension_measurement_has_no_automatic_short_line_label_offset():
+    geometry = project_pdf_editor._page_geometry(PdfReader(BytesIO(_base_pdf())).pages[0])
+    horizontal = {
+        **_measure(ratio=1),
+        "points": [{"x": 80, "y": 50}, {"x": 90, "y": 50}],
+        "dimensionOffset": 0,
+    }
+    vertical = {
+        **_measure(ratio=1),
+        "points": [{"x": 50, "y": 50}, {"x": 50, "y": 60}],
+        "dimensionOffset": 0,
+    }
+
+    horizontal_layout = project_pdf_editor._measure_layout(horizontal, geometry)
+    vertical_layout = project_pdf_editor._measure_layout(vertical, geometry)
+
+    assert horizontal_layout.box[0] + horizontal_layout.box[2] / 2 == pytest.approx(85)
+    assert horizontal_layout.box[1] + 8 == pytest.approx(50)
+    assert vertical_layout.box[0] + vertical_layout.box[2] / 2 == pytest.approx(50)
+    assert vertical_layout.box[1] + 8 == pytest.approx(55)
+    assert horizontal_layout.extensions == ()
+    assert vertical_layout.extensions == ()
+
+
+@pytest.mark.parametrize(
+    ("points", "offset", "expected_line"),
+    [
+        (
+            [{"x": 20, "y": 390}, {"x": 280, "y": 390}],
+            50,
+            ((20, 400), (280, 400)),
+        ),
+        (
+            [{"x": 20, "y": 10}, {"x": 280, "y": 10}],
+            -50,
+            ((20, 0), (280, 0)),
+        ),
+        (
+            [{"x": 5, "y": 20}, {"x": 5, "y": 380}],
+            50,
+            ((0, 20), (0, 380)),
+        ),
+    ],
+)
+def test_dimension_offset_is_clamped_as_one_parallel_shift(points, offset, expected_line):
+    geometry = project_pdf_editor._page_geometry(PdfReader(BytesIO(_base_pdf())).pages[0])
+    annotation = {
+        **_measure(ratio=1),
+        "points": points,
+        "dimensionOffset": offset,
+    }
+
+    layout = project_pdf_editor._measure_layout(annotation, geometry)
+
+    for actual, expected in zip(layout.line, expected_line, strict=True):
+        assert (actual.x, actual.y) == pytest.approx(expected)
+    first_shift = (
+        layout.line[0].x - points[0]["x"],
+        layout.line[0].y - points[0]["y"],
+    )
+    second_shift = (
+        layout.line[1].x - points[1]["x"],
+        layout.line[1].y - points[1]["y"],
+    )
+    assert first_shift == pytest.approx(second_shift)
+
+
+def test_dimension_offset_rejects_base_points_outside_the_page():
+    annotation = {
+        **_measure(),
+        "points": [{"x": -1, "y": 60}, {"x": 100, "y": 60}],
+        "dimensionOffset": 10,
+    }
+
+    with pytest.raises(HTTPException) as raised:
+        render_pdf(_base_pdf(), [annotation], False)
+
+    assert raised.value.status_code == 422
+    assert "innerhalb der PDF-Seite" in str(raised.value.detail)
+
+
+def test_dimension_measurement_roundtrips_and_fixed_copy_draws_only_shifted_dimension_line():
+    annotation = {**_measure(), "dimensionOffset": 100}
+
+    editable = render_pdf(_base_pdf(), [annotation], False)
+    stamp = PdfReader(BytesIO(editable)).pages[0]["/Annots"][0].get_object()
+    appearance = stamp["/AP"]["/N"].get_object().get_data()
+    rect = stamp["/Rect"]
+
+    assert b"0.45 w" in appearance
+    assert b"0.65 w" in appearance
+    assert b"1.1 w" not in appearance
+    assert b"20 340 m\n20 240 l" in appearance
+    assert b"20 340 m\n198.582677 340 l" not in appearance
+    assert float(rect[3]) == pytest.approx(341)
+    _, restored = split_pdf(editable)
+    assert restored == [annotation]
+
+    fixed = render_pdf(editable, restored, True)
+    fixed_page = PdfReader(BytesIO(fixed)).pages[0]
+    fixed_content = fixed_page.get_contents().get_data()
+    assert "6,3 m" in (fixed_page.extract_text() or "")
+    assert fixed_page.get("/Annots") is None
+    assert b"0.45 w" in fixed_content
+    assert b"0.65 w" in fixed_content
+    assert b"20 340 m\n198.582677 340 l" not in fixed_content
+
+
+@pytest.mark.parametrize("flatten", [False, True])
+def test_dimension_measurement_honors_rotation_view_rotation_and_user_unit(flatten):
+    writer = PdfWriter()
+    writer.pdf_header = "%PDF-1.7"
+    page = writer.add_blank_page(width=300, height=220)
+    page.cropbox.lower_left = (50, 20)
+    page.cropbox.upper_right = (250, 170)
+    page[NameObject("/UserUnit")] = NumberObject(2)
+    page.rotate(90)
+    annotation = {**_measure(), "dimensionOffset": 20, "viewRotation": 90}
+
+    rendered = render_pdf(_write(writer), [annotation], flatten)
+    result_page = PdfReader(BytesIO(rendered)).pages[0]
+
+    assert rendered.startswith(b"%PDF-1.7")
+    assert int(result_page["/Rotate"]) == 90
+    if flatten:
+        content = result_page.get_contents().get_data()
+        assert b"0.225 w" in content
+        assert b"0.325 w" in content
+        assert "6,3 m" in (result_page.extract_text() or "")
+        assert result_page.get("/Annots") is None
+    else:
+        stamp = result_page["/Annots"][0].get_object()
+        appearance = stamp["/AP"]["/N"].get_object().get_data()
+        assert b"0.225 w" in appearance
+        assert b"0.325 w" in appearance
+        _, restored = split_pdf(rendered)
+        assert restored == [annotation]
 
 
 @pytest.mark.parametrize(

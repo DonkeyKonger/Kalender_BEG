@@ -93,6 +93,8 @@ class _MeasureLayout:
     label: str
     text_width: float
     box: tuple[float, float, float, float]
+    line: tuple[_Point, _Point]
+    extensions: tuple[tuple[_Point, _Point], ...]
     ticks: tuple[tuple[_Point, _Point], tuple[_Point, _Point]]
 
 
@@ -646,9 +648,15 @@ def _normalize_annotation(value: Any, page_count: int) -> dict:
                 "ratio",
                 "points",
                 "labelOffsetY",
+                "dimensionOffset",
                 "viewRotation",
             },
         )
+        if "labelOffsetY" in value and "dimensionOffset" in value:
+            raise _invalid(
+                "Beschriftungsabstand und Maßlinienversatz dürfen nicht gemeinsam "
+                "verwendet werden."
+            )
         ratio = _number(value.get("ratio"), "Maßstab")
         if not _MEASURE_MIN_RATIO <= ratio <= _MEASURE_MAX_RATIO:
             raise _invalid("Der Maßstab muss zwischen 1:0,001 und 1:1000000 liegen.")
@@ -669,6 +677,11 @@ def _normalize_annotation(value: Any, page_count: int) -> dict:
             normalized["labelOffsetY"] = _number(
                 value["labelOffsetY"],
                 "Beschriftungsabstand",
+            )
+        if "dimensionOffset" in value:
+            normalized["dimensionOffset"] = _number(
+                value["dimensionOffset"],
+                "Maßlinienversatz",
             )
         return _with_view_rotation(value, normalized)
 
@@ -1043,13 +1056,22 @@ def _measure_commands(
     box_corners = _rect_corners({"x": left, "y": top, "width": width, "height": height})
     origin = geometry.point(left + _MEASURE_HORIZONTAL_PADDING, top + height / 2 + 4)
     encoded = layout.label.encode("ascii")
-    commands = [
-        f"{color} RG",
-        f"{_fmt(1.1 / geometry.user_unit)} w",
-        "1 J",
-        "1 j",
-        *_open_path([first, second], geometry),
-    ]
+    if "dimensionOffset" in annotation:
+        commands = [f"{color} RG", "1 J", "1 j"]
+        if layout.extensions:
+            commands.append(f"{_fmt(0.45 / geometry.user_unit)} w")
+            for extension in layout.extensions:
+                commands.extend(_open_path(extension, geometry))
+            commands.append("S")
+        commands.append(f"{_fmt(0.65 / geometry.user_unit)} w")
+    else:
+        commands = [
+            f"{color} RG",
+            f"{_fmt(1.1 / geometry.user_unit)} w",
+            "1 J",
+            "1 j",
+        ]
+    commands.extend(_open_path(layout.line, geometry))
     for tick in layout.ticks:
         commands.extend(_open_path(tick, geometry))
     commands.extend(
@@ -1070,7 +1092,9 @@ def _measure_commands(
             "ET",
         ]
     )
-    bounds = [first, second, *box_corners]
+    bounds = [first, second, *layout.line, *box_corners]
+    for extension in layout.extensions:
+        bounds.extend(extension)
     for tick in layout.ticks:
         bounds.extend(tick)
     return commands, bounds
@@ -1096,14 +1120,45 @@ def _measure_layout(annotation: dict, geometry: _PageGeometry) -> _MeasureLayout
     ):
         raise _invalid("Die Beschriftung der Längenmessung passt nicht auf die PDF-Seite.")
 
-    center_x = (first.x + second.x) / 2
-    center_y = (first.y + second.y) / 2 + annotation.get("labelOffsetY", 0)
-    if length < box_width + 14:
-        if abs(dy) > abs(dx):
-            offset = box_width / 2 + 7
-            center_x += -offset if center_x + box_width + 8 > geometry.viewport_width else offset
-        elif "labelOffsetY" not in annotation:
-            center_y += 14 if center_y < 22 else -14
+    unit_x, unit_y = dx / length, dy / length
+    extensions: tuple[tuple[_Point, _Point], ...] = ()
+    if "dimensionOffset" in annotation:
+        normal_x, normal_y = -unit_y, unit_x
+        offset = _clamped_dimension_offset(
+            first,
+            second,
+            normal_x,
+            normal_y,
+            annotation["dimensionOffset"],
+            geometry.viewport_width,
+            geometry.viewport_height,
+        )
+        line = (
+            _Point(first.x + normal_x * offset, first.y + normal_y * offset),
+            _Point(second.x + normal_x * offset, second.y + normal_y * offset),
+        )
+        if offset != 0:
+            extensions = ((first, line[0]), (second, line[1]))
+        tick_x = (unit_x + unit_y) / math.sqrt(2) * 4
+        tick_y = (unit_y - unit_x) / math.sqrt(2) * 4
+    else:
+        line = (first, second)
+        tick_x, tick_y = -unit_y * 4, unit_x * 4
+
+    center_x = (line[0].x + line[1].x) / 2
+    center_y = (line[0].y + line[1].y) / 2
+    if "dimensionOffset" not in annotation:
+        center_y += annotation.get("labelOffsetY", 0)
+        if length < box_width + 14:
+            if abs(dy) > abs(dx):
+                offset = box_width / 2 + 7
+                center_x += (
+                    -offset
+                    if center_x + box_width + 8 > geometry.viewport_width
+                    else offset
+                )
+            elif "labelOffsetY" not in annotation:
+                center_y += 14 if center_y < 22 else -14
 
     center_x = _clamp_box_center(
         center_x,
@@ -1122,18 +1177,61 @@ def _measure_layout(annotation: dict, geometry: _PageGeometry) -> _MeasureLayout
         _MEASURE_BOX_HEIGHT,
     )
 
-    perpendicular_x, perpendicular_y = -dy / length * 4, dx / length * 4
     ticks = (
         (
-            _Point(first.x - perpendicular_x, first.y - perpendicular_y),
-            _Point(first.x + perpendicular_x, first.y + perpendicular_y),
+            _Point(line[0].x - tick_x, line[0].y - tick_y),
+            _Point(line[0].x + tick_x, line[0].y + tick_y),
         ),
         (
-            _Point(second.x - perpendicular_x, second.y - perpendicular_y),
-            _Point(second.x + perpendicular_x, second.y + perpendicular_y),
+            _Point(line[1].x - tick_x, line[1].y - tick_y),
+            _Point(line[1].x + tick_x, line[1].y + tick_y),
         ),
     )
-    return _MeasureLayout(label, text_width, box, ticks)
+    return _MeasureLayout(label, text_width, box, line, extensions, ticks)
+
+
+def _clamped_dimension_offset(
+    first: _Point,
+    second: _Point,
+    normal_x: float,
+    normal_y: float,
+    requested_offset: float,
+    viewport_width: float,
+    viewport_height: float,
+) -> float:
+    points = (first, second)
+    if any(
+        not 0 <= point.x <= viewport_width or not 0 <= point.y <= viewport_height
+        for point in points
+    ):
+        raise _invalid(
+            "Die Messpunkte für den Maßlinienversatz müssen innerhalb der PDF-Seite liegen."
+        )
+
+    factor = 1.0
+    shift_x, shift_y = normal_x * requested_offset, normal_y * requested_offset
+    for point in points:
+        for position, shift, limit in (
+            (point.x, shift_x, viewport_width),
+            (point.y, shift_y, viewport_height),
+        ):
+            if shift > 0:
+                factor = min(factor, (limit - position) / shift)
+            elif shift < 0:
+                factor = min(factor, -position / shift)
+    actual_offset = requested_offset * min(max(factor, 0.0), 1.0)
+    for _ in range(8):
+        shifted = (
+            _Point(first.x + normal_x * actual_offset, first.y + normal_y * actual_offset),
+            _Point(second.x + normal_x * actual_offset, second.y + normal_y * actual_offset),
+        )
+        if all(
+            0 <= point.x <= viewport_width and 0 <= point.y <= viewport_height
+            for point in shifted
+        ):
+            return actual_offset
+        actual_offset = math.nextafter(actual_offset, 0.0)
+    return actual_offset
 
 
 def _clamp_box_center(value: float, lower: float, upper: float) -> float:
