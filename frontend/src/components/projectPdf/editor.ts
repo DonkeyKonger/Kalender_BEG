@@ -41,11 +41,13 @@ export function changeDraft(e: Editor, value: Note): Editor {
   return { ...e, draft: { ...e.draft, value: fitNote(value, width, height) } };
 }
 
+export const NOTE_OVERFLOW_MESSAGE = "Der Text passt nicht auf die Seite. Bitte kürzen oder die Schrift verkleinern.";
+
 export function finishDraft(e: Editor): Editor {
   if (!e.draft) return e;
   const { index, value, height } = e.draft;
   if (!value.text.trim()) return { ...e, draft: null, selected: -1 };
-  if (value.box.height > height) throw new Error("Der Text passt nicht auf die Seite. Bitte kürzen oder die Schrift verkleinern.");
+  if (value.box.height > height) throw new Error(NOTE_OVERFLOW_MESSAGE);
   const ctx = document.createElement("canvas").getContext("2d")!;
   ctx.font = noteFont(value);
   const text = wrapText(value.text, value.box.width - 2 * NOTE_PADDING, line => ctx.measureText(line).width);

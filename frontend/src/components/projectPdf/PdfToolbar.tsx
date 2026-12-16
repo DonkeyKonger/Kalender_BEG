@@ -86,9 +86,10 @@ export function PdfToolbar(p: Props) {
   const ShapeIcon = shape?.[2] ?? Pencil;
   const text = mode === "text" || mode === "callout";
   const setZoom = (value: number) => p.onZoom(clamp(Math.round(value * 100) / 100, .1, 8));
+  const toggleTool = (key: Tool) => p.onTool(tool === key ? "select" : key);
   const selectTool = (key: Tool, name: string, icon: ReactNode, caption = false) => (
     <button type="button" title={name} aria-label={name} aria-pressed={tool === key}
-      onClick={() => p.onTool(key)}>{icon}{caption && <span className="pp-caption">{name}</span>}</button>
+      onClick={() => toggleTool(key)}>{icon}{caption && <span className="pp-caption">{name}</span>}</button>
   );
   return <>
     <header className="pp-title">
@@ -133,11 +134,14 @@ export function PdfToolbar(p: Props) {
         <i />
         {selectTool("highlight", "Markieren", <Highlighter />, true)}
         {selectTool("text", "Text", <Type />, true)}
-        <Popover name="draw" label="Zeichnen" active={!!shape}
-          content={<><ShapeIcon /><span className="pp-caption">{tool === "callout" ? "Sprechblase" : shape?.[1] ?? "Zeichnen"}</span></>}>
-          {shapes.map(([key, name, Icon]) => <button key={key} type="button" onClick={() => p.onTool(key)}>
-            <Icon />{name}{tool === key && <Check />}</button>)}
-        </Popover>
+        <div className="pp-drawing">
+          {shape && selectTool(shape[0], tool === "callout" ? "Sprechblase" : shape[1], <ShapeIcon />, true)}
+          <Popover name="draw" label="Zeichnen" active={!!shape}
+            content={!shape && <><ShapeIcon /><span className="pp-caption">Zeichnen</span></>}>
+            {shapes.map(([key, name, Icon]) => <button key={key} type="button" onClick={() => toggleTool(key)}>
+              <Icon />{name}{tool === key && <Check />}</button>)}
+          </Popover>
+        </div>
         {selectTool("erase", "Anmerkung entfernen", <Eraser />)}
         <div className="pp-spacer" />
         <div className="pp-options">

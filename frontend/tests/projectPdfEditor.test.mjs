@@ -15,6 +15,7 @@ async function importBundle(relativeEntry, plugins = []) {
     format: "esm",
     platform: "node",
     target: "es2022",
+    jsx: "automatic",
     write: false,
     plugins,
   });
@@ -76,10 +77,10 @@ after(() => {
 const annotations = await importBundle("src/components/projectPdf/annotations.ts");
 const editorModule = await importBundle("src/components/projectPdf/editor.ts");
 const apiModule = await importBundle("src/components/projectPdf/projectPdfApi.ts", [apiMockPlugin]);
+const { PdfToolbar } = await importBundle("src/components/projectPdf/PdfToolbar.tsx");
 const { AnnotationLayer } = await importBundle("src/components/projectPdf/AnnotationLayer.tsx", [{
   name: "annotation-event-test",
   setup(builder) {
-    builder.initialOptions.jsx = "automatic";
     builder.onResolve({ filter: /^react(\/jsx-runtime)?$/ }, () => ({ path: "react", namespace: "layer" }));
     builder.onLoad({ filter: /.*/, namespace: "layer" }, () => ({
       contents: `
@@ -93,11 +94,13 @@ const { AnnotationLayer } = await importBundle("src/components/projectPdf/Annota
   },
 }]);
 
+function elements(node) {
+  if (Array.isArray(node)) return node.flatMap(elements);
+  return node?.props ? [node, ...elements(node.props.children)] : [];
+}
+
 function layerElements(props) {
-  const layer = AnnotationLayer({ page: 1, scale: 2, width: 400, height: 600, entries: [], ...props });
-  const collect = node => Array.isArray(node) ? node.flatMap(collect)
-    : node?.props ? [node, ...collect(node.props.children)] : [];
-  return collect(layer);
+  return elements(AnnotationLayer({ page: 1, scale: 2, width: 400, height: 600, entries: [], ...props }));
 }
 
 function note(overrides = {}) {
@@ -140,6 +143,34 @@ function encodedSource(meta, body = [37, 80, 68, 70, 45, 49, 46, 55]) {
   const prefix = new TextEncoder().encode(`${JSON.stringify(meta)}\n`);
   return new Uint8Array([...prefix, ...body]);
 }
+
+test("clicking any active PDF tool returns to the pointer, including the drawing button and menu", () => {
+  const tools = {
+    select: "Auswählen", hand: "Verschieben", highlight: "Markieren", text: "Text", erase: "Anmerkung entfernen",
+    pen: "Freihand", line: "Gerade Linie", arrow: "Pfeil", rectangle: "Rechteck", ellipse: "Kreis", callout: "Sprechblase",
+  };
+  for (const [tool, label] of Object.entries(tools)) {
+    const calls = [];
+    const nodes = elements(PdfToolbar({ tool, mode: tool, prefs: annotations.defaults, onTool: key => calls.push(key) }));
+    const active = nodes.find(n => n.props["aria-label"] === label);
+    assert.equal(active.props["aria-pressed"], true, tool);
+    active.props.onClick();
+    assert.deepEqual(calls, ["select"], tool);
+
+    const menu = nodes.find(n => n.props.name === "draw").props.children;
+    for (const button of menu) {
+      button.props.onClick();
+      assert.equal(calls.at(-1), button.key === tool ? "select" : button.key);
+    }
+  }
+});
+
+test("editing a selected annotation does not make its style mode the active tool", () => {
+  const calls = [];
+  const nodes = elements(PdfToolbar({ tool: "select", mode: "text", prefs: annotations.defaults, onTool: key => calls.push(key) }));
+  nodes.find(n => n.props.title === "Text").props.onClick();
+  assert.deepEqual(calls, ["text"]);
+});
 
 test("annotation preferences preserve unrelated tool choices", () => {
   const previous = { ...annotations.defaults, color: "#old", marker: "#marker", strokeWidth: 3 };
@@ -263,6 +294,17 @@ test("resizing text in a callout keeps PDF line spacing and saved point size at 
   assert.equal(saved.fontSize, 16);
   assert.equal(saved.box.height, 48);
   assert.equal(saved.text, value.text);
+});
+
+test("a tool switch can finish a corrected draft after an oversized paste", () => {
+  const value = note({ text: "Zeile\n".repeat(20) });
+  const draft = { index: -1, value, width: 200, height: 200 };
+  const oversized = editorModule.changeDraft({ ...editorModule.editor([]), draft }, value);
+  assert.throws(() => editorModule.finishDraft(oversized), /Text passt nicht/);
+  const corrected = editorModule.changeDraft(oversized, { ...oversized.draft.value, text: "Passt" });
+  const finished = editorModule.finishDraft(corrected);
+  assert.equal(finished.items[0].text, "Passt");
+  assert.equal(finished.undo.length, 1);
 });
 
 test("text wrapping, note placement and vector paths are deterministic", () => {

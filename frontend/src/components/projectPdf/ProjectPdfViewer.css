@@ -93,6 +93,14 @@ html:has(.project-pdf-viewer[open]) { overflow: hidden; }
 .project-pdf-viewer .pp-save > button { padding: 0 12px; }
 .project-pdf-viewer .pp-save-menu > button { padding: 0 5px; border-left: 1px solid #ffffff3d; border-radius: 0; }
 .pp-popup { position: relative; display: flex; }
+.pp-drawing { position: relative; display: flex; }
+.pp-drawing .pp-draw { position: static; }
+.project-pdf-viewer .pp-drawing > button { border-radius: 3px 0 0 3px; }
+.project-pdf-viewer .pp-draw > button.pp-active {
+  border-radius: 0 3px 3px 0;
+  border-left: 0;
+  padding-inline: 4px;
+}
 .pp-menu, .pp-history {
   display: grid;
   position: absolute;

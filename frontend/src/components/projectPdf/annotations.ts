@@ -136,7 +136,9 @@ export function fitNote(note: Note, width: number, height: number): Note {
   context.font = noteFont(note);
   const w = Math.min(width, Math.max(note.box.width, note.fontSize + 10));
   const lines = wrapText(note.text, w - 2 * NOTE_PADDING, line => context.measureText(line).width);
-  const h = Math.max(note.box.height, lines.split("\n").length * note.fontSize * NOTE_LINE_HEIGHT + 2 * NOTE_PADDING);
+  // An overflowing draft must be able to fit again after the user shortens it.
+  const minHeight = note.box.height > height ? 0 : note.box.height;
+  const h = Math.max(minHeight, lines.split("\n").length * note.fontSize * NOTE_LINE_HEIGHT + 2 * NOTE_PADDING);
   return { ...note, box: {
     x: clamp(note.box.x, 0, width - w), y: clamp(note.box.y, 0, height - h), width: w, height: h,
   } };

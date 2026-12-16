@@ -3,7 +3,7 @@ import { ChevronDown, ChevronUp, History, LoaderCircle, RotateCcw, X } from "luc
 import { loadCompatiblePdfJs } from "../../lib/pdfJsCompatibility";
 import type { ProjectFolderDocumentItem } from "../../types/site";
 import { defaults, isNote, preferencesFor, selectedTextMarks, type Preferences, type Tool } from "./annotations";
-import { changeDraft, editor, finishDraft, historyStep, record, remove, replace, type Draft } from "./editor";
+import { changeDraft, editor, finishDraft, historyStep, NOTE_OVERFLOW_MESSAGE, record, remove, replace, type Draft } from "./editor";
 import { AnnotationLayer, type Entry } from "./AnnotationLayer";
 import { PdfPages, type PdfPagesNavigation, type PdfPagesProps } from "./PdfPages";
 import { PdfToolbar } from "./PdfToolbar";
@@ -115,6 +115,7 @@ export default function ProjectPdfViewer({ siteId, folderKey, item, onSaved, onC
   function complete() {
     try {
       const completed = finishDraft(edit);
+      if (error === NOTE_OVERFLOW_MESSAGE) setError("");
       setEdit(completed);
       return completed;
     } catch (reason) {
@@ -124,6 +125,7 @@ export default function ProjectPdfViewer({ siteId, folderKey, item, onSaved, onC
   }
 
   function onDraft(draft: Draft | null) {
+    if (!draft && error === NOTE_OVERFLOW_MESSAGE) setError("");
     if (draft && !edit.draft) setPrefs(preferencesFor(draft.value, prefs));
     const next = { ...edit, draft, selected: -1 };
     setEdit(draft ? changeDraft(next, draft.value) : next);
