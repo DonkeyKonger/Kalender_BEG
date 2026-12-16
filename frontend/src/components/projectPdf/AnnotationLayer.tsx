@@ -1,7 +1,8 @@
 import { useRef, useState, type PointerEvent } from "react";
 import { Check, Move, X } from "lucide-react";
 import {
-  arrowPath, bounds, calloutPath, clamp, enclosingBox, isNote, move, newNote, noteFont, round,
+  arrowPath, bounds, calloutPath, clamp, enclosingBox, isNote, move, newNote, noteFont, noteInputStyle, round,
+  NOTE_LINE_HEIGHT, NOTE_PADDING,
   type Annotation, type Note, type Point, type Preferences, type Shape, type Tool,
 } from "./annotations";
 import type { Draft } from "./editor";
@@ -38,12 +39,13 @@ function Artwork({ value, editing }: { value: Annotation; editing: boolean }) {
   </g>;
   if ("points" in value) return <Drawing shape={value} />;
   const { box, tip, fontSize, color, text } = value;
+  const x = box.x + NOTE_PADDING, baseline = box.y + NOTE_PADDING + fontSize;
   return <>
     {tip && <path d={calloutPath(box, tip)} stroke={color} fill="none" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" />}
     <rect {...box} fill={value.background ?? "transparent"} stroke={tip ? color : "none"} strokeWidth={1.5} />
-    {!editing && <text x={box.x + 4} y={box.y + 4 + fontSize} fill={color}
+    {!editing && <text x={x} y={baseline} fill={color}
       style={{ font: noteFont(value), textDecoration: value.underline ? "underline" : "none", whiteSpace: "pre" }}>
-      {text.split("\n").map((line, i) => <tspan key={i} x={box.x + 4} y={box.y + 4 + fontSize * (1 + i * 1.25)}>{line}</tspan>)}
+      {text.split("\n").map((line, i) => <tspan key={i} x={x} y={baseline + i * fontSize * NOTE_LINE_HEIGHT}>{line}</tspan>)}
     </text>}
   </>;
 }
@@ -123,7 +125,7 @@ export function AnnotationLayer(props: Props) {
     else if (isNote(item)) {
       if (action === "resize") next = { ...item, box: { ...item.box,
         width: clamp(item.box.width + dx, 32, width - item.box.x),
-        height: clamp(item.box.height + dy, item.fontSize * 1.25 + 8, height - item.box.y),
+        height: clamp(item.box.height + dy, item.fontSize * NOTE_LINE_HEIGHT + 2 * NOTE_PADDING, height - item.box.y),
       } };
       else if (action === "tip") next = { ...item, tip: b };
       else next = newNote("callout", page, a, b, width, height, prefs);
@@ -182,12 +184,7 @@ export function AnnotationLayer(props: Props) {
     {editing && writing && <>
       <textarea className="pp-text-input" aria-label="Anmerkung" autoFocus spellCheck={false}
         maxLength={3000} placeholder="Text" value={editing.text}
-        style={{
-          left: editing.box.x * scale, top: editing.box.y * scale,
-          width: editing.box.width, height: editing.box.height, transform: "scale(" + scale + ")",
-          color: editing.color, font: noteFont(editing), lineHeight: "1.25",
-          textDecoration: editing.underline ? "underline" : "none",
-        }}
+        style={noteInputStyle(editing, scale)}
         onChange={event => onDraft({ ...writing, value: { ...editing, text: event.target.value } })}
         onKeyDown={event => {
           if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); props.onDone(); }

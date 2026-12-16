@@ -1,5 +1,5 @@
 import type { Annotation, Note } from "./annotations";
-import { fitNote, noteFont, wrapText } from "./annotations";
+import { fitNote, noteFont, NOTE_PADDING, wrapText } from "./annotations";
 
 export type Draft = { index: number; value: Note; width: number; height: number };
 export type Editor = {
@@ -48,7 +48,7 @@ export function finishDraft(e: Editor): Editor {
   if (value.box.height > height) throw new Error("Der Text passt nicht auf die Seite. Bitte kürzen oder die Schrift verkleinern.");
   const ctx = document.createElement("canvas").getContext("2d")!;
   ctx.font = noteFont(value);
-  const text = wrapText(value.text, value.box.width - 8, line => ctx.measureText(line).width);
+  const text = wrapText(value.text, value.box.width - 2 * NOTE_PADDING, line => ctx.measureText(line).width);
   const item = { ...value, text };
   if (index < 0) return record(e, [...e.items, item]);
   if (JSON.stringify(e.items[index]) === JSON.stringify(item)) return { ...e, draft: null, selected: -1 };

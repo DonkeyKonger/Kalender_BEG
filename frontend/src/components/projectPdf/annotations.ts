@@ -81,8 +81,31 @@ export function move(a: Annotation, dx: number, dy: number, width: number, heigh
   return { ...a, rects: a.rects.map(offset) };
 }
 
+// Match the text geometry in project_pdf_editor._text_commands (PDF points).
+export const NOTE_PADDING = 4;
+export const NOTE_LINE_HEIGHT = 1.25;
+const NOTE_FONT = "Arial, sans-serif";
+
 export function noteFont(n: NoteStyle): string {
-  return (n.italic ? "italic " : "") + (n.bold ? "bold " : "") + n.fontSize + "px Arial, sans-serif";
+  return (n.italic ? "italic " : "") + (n.bold ? "bold " : "") + n.fontSize + "px " + NOTE_FONT;
+}
+
+export function noteInputStyle(note: Note, scale: number) {
+  // Lay out native text at the page's actual CSS size. Scaling the textarea
+  // as a layer can magnify a low-resolution raster of the text and caret.
+  const { box, fontSize, bold, italic, underline, color } = note;
+  const padding = NOTE_PADDING * scale;
+  // Arial's baseline is about 0.97em down a 1.25em line. The PDF and SVG
+  // place it at 1em. Shift the content without changing the usable height.
+  const baselineOffset = Math.min(padding, fontSize * scale * 0.03);
+  return {
+    left: box.x * scale, top: box.y * scale,
+    width: box.width * scale, height: box.height * scale,
+    paddingInline: padding, paddingTop: padding + baselineOffset, paddingBottom: padding - baselineOffset,
+    fontFamily: NOTE_FONT, fontSize: fontSize * scale, lineHeight: NOTE_LINE_HEIGHT,
+    fontWeight: bold ? "bold" : "normal", fontStyle: italic ? "italic" : "normal",
+    textDecoration: underline ? "underline" : "none", color,
+  };
 }
 
 // Use the same explicit line breaks for the on-screen preview and the saved PDF.
@@ -112,8 +135,8 @@ export function fitNote(note: Note, width: number, height: number): Note {
   const context = document.createElement("canvas").getContext("2d")!;
   context.font = noteFont(note);
   const w = Math.min(width, Math.max(note.box.width, note.fontSize + 10));
-  const lines = wrapText(note.text, w - 8, line => context.measureText(line).width);
-  const h = Math.max(note.box.height, lines.split("\n").length * note.fontSize * 1.25 + 8);
+  const lines = wrapText(note.text, w - 2 * NOTE_PADDING, line => context.measureText(line).width);
+  const h = Math.max(note.box.height, lines.split("\n").length * note.fontSize * NOTE_LINE_HEIGHT + 2 * NOTE_PADDING);
   return { ...note, box: {
     x: clamp(note.box.x, 0, width - w), y: clamp(note.box.y, 0, height - h), width: w, height: h,
   } };
@@ -124,7 +147,7 @@ export function newNote(kind: Note["kind"], page: number, start: Point, end: Poi
   const { color, fontSize, background, bold, italic, underline } = prefs;
   const callout = kind === "callout";
   const w = Math.min(width, callout ? 154 : 185);
-  const h = Math.min(height, fontSize * 1.25 + 8);
+  const h = Math.min(height, fontSize * NOTE_LINE_HEIGHT + 2 * NOTE_PADDING);
   const left = callout && start.x > width / 2;
   const auto = callout && Math.hypot(end.x - start.x, end.y - start.y) < 10;
   const x = auto ? start.x + (left ? -w - 40 : 40) : end.x - (callout && end.x < start.x ? w : 0);

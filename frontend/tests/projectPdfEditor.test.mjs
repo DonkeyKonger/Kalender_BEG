@@ -167,6 +167,41 @@ test("annotation bounds and moves stay inside the rotated page coordinate system
   assert.deepEqual(moved.tip, { x: 5, y: 6 }, "moving the text must retain the callout reference point");
 });
 
+test("the text editor lays out PDF points at screen resolution without scaling a bitmap", () => {
+  const original = note({ bold: true, italic: true, underline: true });
+  for (const zoom of [0.75, 1, 1.25, 3]) {
+    const scale = zoom * 96 / 72;
+    const style = annotations.noteInputStyle(original, scale);
+    assert.equal(style.transform, undefined);
+    assert.equal(style.font, undefined, "a font shorthand would reset line height on size changes");
+    assert.equal(style.fontSize, 16 * zoom, "12 pt at 100% is 16 CSS pixels");
+    assert.equal(style.lineHeight * style.fontSize, 20 * zoom);
+    assert.equal(style.fontWeight, "bold");
+    assert.equal(style.fontStyle, "italic");
+    assert.equal(style.textDecoration, "underline");
+    assert.equal(style.left, 10 * scale);
+    assert.equal(style.top, 20 * scale);
+    assert.equal(style.width, 80 * scale);
+    assert.equal(style.height, 28 * scale);
+    assert.equal(style.paddingInline, 4 * scale);
+    assert.equal(style.paddingTop + style.paddingBottom, 8 * scale);
+  }
+  assert.equal(original.fontSize, 12);
+});
+
+test("resizing text in a callout keeps PDF line spacing and saved point size at high zoom", () => {
+  const value = note({ kind: "callout", tip: { x: 2, y: 3 }, text: "eins\nzwei" });
+  const draft = { index: -1, value, width: 200, height: 200 };
+  const changed = editorModule.changeDraft({ ...editorModule.editor([]), draft }, { ...value, fontSize: 16 });
+  const style = annotations.noteInputStyle(changed.draft.value, 4);
+  assert.equal(style.fontSize, 64);
+  assert.equal(style.height, style.paddingTop + style.paddingBottom + 2 * style.fontSize * style.lineHeight);
+  const [saved] = editorModule.finishDraft(changed).items;
+  assert.equal(saved.fontSize, 16);
+  assert.equal(saved.box.height, 48);
+  assert.equal(saved.text, value.text);
+});
+
 test("text wrapping, note placement and vector paths are deterministic", () => {
   assert.equal(annotations.wrapText("alpha beta\ngamma", 31, (text) => text.length * 5), "alpha\nbeta\ngamma");
   assert.equal(annotations.wrapText("alpha beta", 27, (text) => text.length * 5), "alpha\nbeta");
