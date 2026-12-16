@@ -76,6 +76,29 @@ after(() => {
 const annotations = await importBundle("src/components/projectPdf/annotations.ts");
 const editorModule = await importBundle("src/components/projectPdf/editor.ts");
 const apiModule = await importBundle("src/components/projectPdf/projectPdfApi.ts", [apiMockPlugin]);
+const { AnnotationLayer } = await importBundle("src/components/projectPdf/AnnotationLayer.tsx", [{
+  name: "annotation-event-test",
+  setup(builder) {
+    builder.initialOptions.jsx = "automatic";
+    builder.onResolve({ filter: /^react(\/jsx-runtime)?$/ }, () => ({ path: "react", namespace: "layer" }));
+    builder.onLoad({ filter: /.*/, namespace: "layer" }, () => ({
+      contents: `
+        export const useRef = current => ({ current });
+        export const useState = value => [value, () => {}];
+        export const Fragment = "fragment";
+        export const jsx = (type, props) => ({ type, props });
+        export const jsxs = jsx;
+      `,
+    }));
+  },
+}]);
+
+function layerElements(props) {
+  const layer = AnnotationLayer({ page: 1, scale: 2, width: 400, height: 600, entries: [], ...props });
+  const collect = node => Array.isArray(node) ? node.flatMap(collect)
+    : node?.props ? [node, ...collect(node.props.children)] : [];
+  return collect(layer);
+}
 
 function note(overrides = {}) {
   return {
@@ -165,6 +188,46 @@ test("annotation bounds and moves stay inside the rotated page coordinate system
   const moved = annotations.move(callout, -50, 80, 100, 70);
   assert.deepEqual(moved.box, { x: 0, y: 50, width: 30, height: 20 });
   assert.deepEqual(moved.tip, { x: 5, y: 6 }, "moving the text must retain the callout reference point");
+});
+
+test("Enter confirms a note while Shift+Enter and input composition stay in the editor", () => {
+  let confirmed = 0;
+  const nodes = layerElements({ tool: "text", draft: { index: -1, value: note() }, onDone: () => confirmed++ });
+  const input = nodes.find(n => n.type === "textarea");
+  assert.ok(!nodes.some(n => n.props.className === "pp-grip"));
+  const press = (shiftKey, nativeEvent = {}) => {
+    let prevented = false;
+    input.props.onKeyDown({ key: "Enter", shiftKey, nativeEvent, preventDefault() { prevented = true; } });
+    return prevented;
+  };
+  assert.equal(press(true), false);
+  assert.equal(press(false, { isComposing: true }), false);
+  assert.equal(press(false, { keyCode: 229 }), false);
+  assert.equal(confirmed, 0);
+  assert.equal(press(false), true);
+  assert.equal(confirmed, 1);
+});
+
+test("only the note outline starts a drag in selection mode and in a draft", () => {
+  for (const draft of [null, { index: 0, value: note() }]) {
+    const nodes = layerElements({ tool: "select", entries: [{ index: 0, value: note() }], draft, onSelect() {} });
+    const [layer] = nodes;
+    let captures = 0;
+    layer.props.ref.current = {
+      getBoundingClientRect: () => ({ left: 0, top: 0 }),
+      setPointerCapture() { captures++; },
+    };
+    const event = {
+      button: 0, pointerId: 1, clientX: 30, clientY: 50, preventDefault() {}, stopPropagation() {},
+      target: { closest: selector => selector === "[data-annotation]" ? { dataset: { annotation: "0" } } : null },
+    };
+    if (!draft) layer.props.onPointerDown(event);
+    assert.equal(captures, 0);
+    const edge = nodes.find(n => n.props.className === "pp-note-edge");
+    assert.equal(edge.props.pointerEvents, "stroke");
+    edge.props.onPointerDown(event);
+    assert.equal(captures, 1);
+  }
 });
 
 test("the text editor lays out PDF points at screen resolution without scaling a bitmap", () => {

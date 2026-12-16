@@ -1,5 +1,4 @@
 import { useRef, useState, type PointerEvent } from "react";
-import { Check, Move, X } from "lucide-react";
 import {
   arrowPath, bounds, calloutPath, clamp, enclosingBox, isNote, move, newNote, noteFont, noteInputStyle, round,
   NOTE_LINE_HEIGHT, NOTE_PADDING,
@@ -101,7 +100,7 @@ export function AnnotationLayer(props: Props) {
     }
     if (tool === "select") {
       props.onSelect(index);
-      if (value) start(event, value, index, "move");
+      if (value && !isNote(value)) start(event, value, index, "move");
       return;
     }
     const a = mouse(event);
@@ -154,8 +153,18 @@ export function AnnotationLayer(props: Props) {
   const focused = !thumbnail && !writing && tool === "select" && !preview
     ? entries.find(a => a.index === selected)?.value : null;
   const shown = display ? [...entries.filter(a => a.index !== display.index), display] : entries;
-  const handleTop = editing && editing.box.y * scale >= 35
-    ? editing.box.y * scale - 33 : editing ? (editing.box.y + editing.box.height) * scale + 2 : 0;
+  const canMoveNotes = !thumbnail && !draft && (tool === "select" || tool === "text" || tool === "callout");
+  // Only the stroke catches a drag. Keep the centre available for text selection even at low zoom.
+  const noteEdge = (note: Note, index: number) => (
+    <rect {...note.box} className="pp-note-edge" fill="none" stroke="transparent"
+      strokeWidth={Math.min(8, Math.min(note.box.width, note.box.height) * scale * 0.4)}
+      vectorEffect="non-scaling-stroke" pointerEvents="stroke"
+      onPointerDown={event => {
+        if (event.button !== 0) return;
+        if (!writing && tool === "select") props.onSelect(index);
+        start(event, note, index, "move");
+      }} />
+  );
   const editingGesture = (event: PointerEvent, action: Gesture["action"]) => {
     if (editing && writing && event.button === 0) start(event, editing, writing.index, action);
   };
@@ -177,31 +186,34 @@ export function AnnotationLayer(props: Props) {
     <svg className="pp-artwork" viewBox={"0 0 " + width + " " + height} preserveAspectRatio="none" aria-hidden="true">
       {shown.map(({ index, value }) => value.kind !== "highlight" && <g key={index} data-annotation={index} data-kind={value.kind}>
         <Artwork value={value} editing={Boolean(writing && writing.index === index)} />
+        {canMoveNotes && isNote(value) && noteEdge(value, index)}
       </g>)}
       {focused && <rect {...enclosingBox(focused)} fill="none" stroke="#1564b9" strokeDasharray="4 3"
         strokeWidth={1.5} vectorEffect="non-scaling-stroke" pointerEvents="none" />}
     </svg>
     {editing && writing && <>
       <textarea className="pp-text-input" aria-label="Anmerkung" autoFocus spellCheck={false}
+        aria-description="Enter übernimmt den Text, Umschalt+Enter fügt eine neue Zeile ein, Escape bricht ab."
         maxLength={3000} placeholder="Text" value={editing.text}
         style={noteInputStyle(editing, scale)}
         onChange={event => onDraft({ ...writing, value: { ...editing, text: event.target.value } })}
         onKeyDown={event => {
-          if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); props.onDone(); }
+          if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+          event.preventDefault();
+          props.onDone();
         }} />
-      <div className="pp-grip" style={{ left: clamp(editing.box.x * scale, 0, width * scale - 110), top: handleTop }}>
-        <button type="button" className="pp-move" title="Textfeld verschieben" aria-label="Textfeld verschieben"
-          onPointerDown={event => editingGesture(event, "move")}
-          onKeyDown={event => {
-            if (!event.key.startsWith("Arrow")) return;
-            event.preventDefault();
-            const dx = Number(event.key === "ArrowRight") - Number(event.key === "ArrowLeft");
-            const dy = Number(event.key === "ArrowDown") - Number(event.key === "ArrowUp");
-            onDraft({ ...writing, value: move(editing, dx, dy, width, height) as Note });
-          }}><Move size={16} /></button>
-        <button type="button" title="Text übernehmen" aria-label="Text übernehmen" onClick={props.onDone}><Check size={16} /></button>
-        <button type="button" title="Abbrechen" aria-label="Texteingabe abbrechen" onClick={() => onDraft(null)}><X size={15} /></button>
-      </div>
+      <svg className="pp-edit-frame" viewBox={"0 0 " + width + " " + height} preserveAspectRatio="none"
+        tabIndex={0} role="group" aria-label="Textfeld mit den Pfeiltasten verschieben"
+        onKeyDown={event => {
+          if (event.key === "Enter") { event.preventDefault(); props.onDone(); return; }
+          if (!event.key.startsWith("Arrow")) return;
+          event.preventDefault();
+          const dx = Number(event.key === "ArrowRight") - Number(event.key === "ArrowLeft");
+          const dy = Number(event.key === "ArrowDown") - Number(event.key === "ArrowUp");
+          onDraft({ ...writing, value: move(editing, dx, dy, width, height) as Note });
+        }}>
+        {noteEdge(editing, writing.index)}
+      </svg>
       <button type="button" className="pp-handle pp-resize" title="Größe ändern" aria-label="Größe ändern"
         style={{ left: (editing.box.x + editing.box.width) * scale, top: (editing.box.y + editing.box.height) * scale }}
         onPointerDown={event => editingGesture(event, "resize")} />

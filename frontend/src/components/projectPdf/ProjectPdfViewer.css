@@ -21,7 +21,7 @@ html:has(.project-pdf-viewer[open]) { overflow: hidden; }
 }
 .project-pdf-viewer[open] { display: flex; flex-direction: column; }
 .pp-bars { position: relative; z-index: 5; }
-.pp-title, .pp-tools, .pp-previous, .pp-options, .pp-save, .pp-pager, .pp-grip, .pp-history > div,
+.pp-title, .pp-tools, .pp-previous, .pp-options, .pp-save, .pp-pager, .pp-history > div,
 .pp-notice, .pp-loading {
   display: flex;
   align-items: center;
@@ -60,7 +60,7 @@ html:has(.project-pdf-viewer[open]) { overflow: hidden; }
   flex: none;
   stroke-width: 1.8;
 }
-.project-pdf-viewer :is(.pp-bars, .pp-pager, .pp-grip, .pp-history, .pp-previous, .pp-notice) button, .pp-retry {
+.project-pdf-viewer :is(.pp-bars, .pp-pager, .pp-history, .pp-previous, .pp-notice) button, .pp-retry {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -78,10 +78,10 @@ html:has(.project-pdf-viewer[open]) { overflow: hidden; }
   cursor: pointer;
 }
 .project-pdf-viewer button:disabled { opacity: .45; cursor: default; }
-.project-pdf-viewer :is(.pp-bars,.pp-pager,.pp-grip,.pp-history,.pp-previous,.pp-notice) button:enabled:hover {
+.project-pdf-viewer :is(.pp-bars,.pp-pager,.pp-history,.pp-previous,.pp-notice) button:enabled:hover {
   background: #617f9d24;
 }
-.project-pdf-viewer :is(.pp-title,.pp-pager,.pp-grip,.pp-notice) button:enabled:hover { background: #ffffff24; }
+.project-pdf-viewer :is(.pp-title,.pp-pager,.pp-notice) button:enabled:hover { background: #ffffff24; }
 .project-pdf-viewer button:focus-visible { outline: 2px solid #61a8fc; outline-offset: -2px; }
 .project-pdf-viewer .pp-tools :is(button.pp-active, button[aria-pressed=true], button[aria-expanded=true]) {
   color: #135ba6;
@@ -159,7 +159,7 @@ html:has(.project-pdf-viewer[open]) { overflow: hidden; }
 .pp-palette { display: grid; grid-template-columns: repeat(6, 25px); gap: 5px; padding: 6px; }
 .pp-body { flex: 1; min-height: 0; display: flex; position: relative; overflow: hidden; }
 .pp-loading, .pp-retry { margin: auto; gap: 10px; }
-.pp-pager, .pp-notice, .pp-grip {
+.pp-pager, .pp-notice {
   position: absolute;
   background: #112941f2;
   color: white;
@@ -207,6 +207,7 @@ html:has(.project-pdf-viewer[open]) { overflow: hidden; }
 }
 .pp-annotations[data-mode=text] { cursor: text; }
 .pp-annotations[data-mode=select] g[data-annotation] { pointer-events: visiblePainted; cursor: move; }
+.pp-annotations[data-mode=select] g:is([data-kind=text], [data-kind=callout]) { cursor: default; }
 .pp-annotations[data-mode=erase] g[data-annotation] { cursor: pointer; }
 .pp-annotations .pp-text-input {
   position: absolute;
@@ -229,11 +230,12 @@ html:has(.project-pdf-viewer[open]) { overflow: hidden; }
   background: transparent;
   letter-spacing: normal;
 }
-.pp-grip, .pp-handle { z-index: 4; pointer-events: auto; }
-.project-pdf-viewer .pp-grip button { height: 30px; width: 32px; }
-.project-pdf-viewer .pp-grip .pp-move { cursor: grab; }
-.pp-grip .pp-move:active { cursor: grabbing; }
+.pp-annotations > .pp-edit-frame { z-index: 3; pointer-events: none; outline: none; }
+.pp-note-edge { cursor: move; }
+.pp-edit-frame:focus-visible .pp-note-edge { stroke: #0964b8; stroke-width: 2; }
 .pp-handle {
+  z-index: 4;
+  pointer-events: auto;
   position: absolute;
   width: 12px;
   height: 12px;
