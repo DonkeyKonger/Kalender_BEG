@@ -111,10 +111,12 @@ def test_create_pdf_from_canonical_values_in_direct_folder(setup):
     assert path == "/drives/drive/items/kilo:/261214_Kilopositionen_A_1.pdf:/content?@microsoft.graph.conflictBehavior=rename"
     assert mime == "application/pdf"
     reader = PdfReader(BytesIO(data))
-    text = reader.pages[0].extract_text()
-    assert {"10 m", "10 paar"} <= set(text.splitlines())
+    # pypdf trennt Tabellenzellen je nach Version mit Leerzeichen oder Zeilenumbrüchen.
+    text = " ".join(reader.pages[0].extract_text().split())
+    assert "2 111 RKSM 620 10 m 13,21" in text
+    assert "23 222 Klemme 10 paar -" in text
     assert text.split().count("13,21") == 2  # Position und Summe
-    for value in ["Beispiel", "A / 1", "111", "222", "RKSM 620", "14.12.2026"]:
+    for value in ["Beispiel", "A / 1", "14.12.2026"]:
         assert value in text
 
 
