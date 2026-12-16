@@ -343,6 +343,8 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
   return <dialog ref={dialog} className="project-pdf-viewer" aria-label={"PDF " + item.name}
     onDragEnter={blockFolderDrop} onDragOver={blockFolderDrop} onDragLeave={blockFolderDrop} onDrop={blockFolderDrop}
     onKeyDown={keyDown} onCancel={event => {
+      // Canceling the attachment picker also bubbles a cancel event to this dialog.
+      if (event.target !== event.currentTarget) return;
       event.preventDefault();
       if (tool === "measure") selectTool("select");
       else close();

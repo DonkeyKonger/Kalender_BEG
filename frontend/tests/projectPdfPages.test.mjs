@@ -16,6 +16,11 @@ test("project PDF pages use the compatible worker without transferring caller-ow
   assert.match(componentSource, /loadingTask\?\.destroy\(\)/);
 });
 
+test("the viewer ignores a cancel event bubbling from the PDF attachment picker", () => {
+  const cancel = viewerSource.match(/onCancel=\{event => \{([^}]*)\}/)?.[1] ?? "";
+  assert.match(cancel, /if \(event\.target !== event\.currentTarget\) return;\s*event\.preventDefault\(\)/);
+});
+
 test("continuous pages and thumbnails render only near their scroll viewport", () => {
   assert.match(componentSource, /new IntersectionObserver/);
   assert.match(componentSource, /usePageObserver\(thumbnailRailRef, "450px 0px"\)/);
