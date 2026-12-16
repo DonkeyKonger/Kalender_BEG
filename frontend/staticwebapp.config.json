@@ -10,6 +10,8 @@
   "mimeTypes": {
     ".js": "text/javascript",
     ".mjs": "text/javascript",
+    ".gz": "application/gzip",
+    ".wasm": "application/wasm",
     ".css": "text/css",
     ".json": "application/json"
   },

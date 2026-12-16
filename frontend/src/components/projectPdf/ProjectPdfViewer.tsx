@@ -5,6 +5,7 @@ import type { ProjectFolderDocumentItem } from "../../types/site";
 import { defaults, isNote, preferencesFor, selectedTextMarks, type Preferences, type Tool } from "./annotations";
 import { appendPdfs, changeDraft, editor, finishDraft, historyStep, NOTE_OVERFLOW_MESSAGE, record, remove, replace, type Draft } from "./editor";
 import { checkAttachments, usePdfAttachments } from "./pdfAttachments";
+import { usePdfOcr } from "./usePdfOcr";
 import { AnnotationLayer, type Entry } from "./AnnotationLayer";
 import { PdfPages, type PdfPagesNavigation, type PdfPagesProps } from "./PdfPages";
 import { PdfToolbar } from "./PdfToolbar";
@@ -57,6 +58,7 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const ocr = usePdfOcr(setNotice, setError);
   const [reload, setReload] = useState(0);
   const [page, setPage] = useState(1);
   const [count, setCount] = useState(0);
@@ -264,6 +266,7 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
     previewRequest.current = controller;
     try {
       const file = await api.read(controller.signal, version.id);
+      ocr.reset();
       setPreview({ file, version });
       setVersionsOpen(false);
       setTool("select");
@@ -281,6 +284,7 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
     setError("");
     try {
       const result = await api.restore(source.etag, preview.version.id);
+      ocr.reset();
       setSource({ ...preview.file, etag: result.etag });
       setEdit(editor(preview.file.annotations));
       setMeasureRatio(null);
@@ -354,6 +358,12 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
         thumbnails={thumbnails} onThumbnails={() => setThumbnails(!thumbnails)} scale={scale} zoom={zoom} onZoom={zoomFromControls}
         measureRatio={measureRatio} onMeasure={ratio => selectTool("measure", ratio)}
         selectedRatio={selected?.kind === "measure" ? selected.ratio : undefined}
+        ocrProgress={ocr.progress} hasOcr={ocr.layers.size > 0} onOcr={action => {
+          if (!canEdit || !navigation.current) return;
+          setNotice("");
+          setError("");
+          void ocr.run(action, navigation.current.pages, page);
+        }}
         prefs={prefs} onStyle={setStyle} tool={tool} onTool={selectTool}
         mode={edit.draft?.value.kind ?? (selected && isNote(selected) ? "select" : selected?.kind) ?? tool} />
     </div>
@@ -367,6 +377,7 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
       style={marking ? { "--pp-marker": prefs.marker } as CSSProperties : undefined}>
       {source ? <Overlay.Provider value={renderOverlay}><Pages key={preview ? "version" : "current"}
         data={preview?.file.data ?? source.data} showThumbnails={thumbnails}
+        ocrLayers={preview ? undefined : ocr.layers}
         attachments={preview ? undefined : edit.attachments} onAppend={preview ? undefined : onAppend} busy={busy}
         zoom={zoom} hand={tool === "hand"} navigationRef={navigation}
         onZoom={changeZoom} onScale={setScale} onPage={setPage} onCount={setCount}

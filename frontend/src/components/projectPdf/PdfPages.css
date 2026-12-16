@@ -218,6 +218,10 @@
   display: contents;
 }
 
+.pdf-pages .textLayer.pdf-ocr > span {
+  font: 100px/1 Arial, sans-serif;
+}
+
 .pdf-pages .textLayer span[role="img"] {
   cursor: default;
   user-select: none;

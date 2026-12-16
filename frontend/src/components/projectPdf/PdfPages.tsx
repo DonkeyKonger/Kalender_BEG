@@ -15,6 +15,8 @@ import {
 import { Plus } from "lucide-react";
 import type { PDFPageProxy } from "pdfjs-dist";
 import type { LoadedPdf, PdfAttachment } from "./pdfAttachments";
+import { OcrTextLayer } from "./OcrTextLayer";
+import { ocrKey, type OcrPage, type OcrTarget } from "./ocrLayout";
 import { MIN_ZOOM, MAX_ZOOM, type PdfZoom } from "./zoom";
 import { loadCompatiblePdfJs } from "../../lib/pdfJsCompatibility";
 
@@ -36,11 +38,13 @@ type PageSize = {
 export type PdfPagesNavigation = {
   goTo: (page: number) => void;
   anchorZoom: () => void;
+  pages: OcrTarget[];
 };
 
 export type PdfPagesProps = {
   data: Uint8Array;
   attachments?: PdfAttachment[];
+  ocrLayers?: Map<string, OcrPage>;
   onAppend?: (files: File[]) => void;
   busy: boolean;
   showThumbnails: boolean;
@@ -129,6 +133,7 @@ function usePageObserver(rootRef: RefObject<HTMLElement | null>, rootMargin: str
 
 type PdfSurfaceProps = {
   loadedPdf: LoadedPdf;
+  ocr?: OcrPage;
   sourcePage: number;
   pageNumber: number;
   size: PageSize;
@@ -144,6 +149,7 @@ type PdfSurfaceProps = {
 
 const PdfSurface = memo(function PdfSurface({
   loadedPdf,
+  ocr,
   sourcePage,
   pageNumber,
   size,
@@ -263,7 +269,8 @@ const PdfSurface = memo(function PdfSurface({
       style={style}
     >
       <canvas ref={canvasRef} className="pdf-pages__canvas" aria-hidden="true" />
-      {!thumbnail ? <div ref={textLayerRef} className="textLayer" /> : null}
+      {!thumbnail ? <div ref={textLayerRef} className="textLayer" hidden={!!ocr} /> : null}
+      {isNear && ocr && <OcrTextLayer layer={ocr} width={size.width * scale} height={size.height * scale} />}
       {isNear ? renderOverlay(pageNumber, size.width, size.height, scale, thumbnail) : null}
     </div>
   );
@@ -323,6 +330,7 @@ function ThumbnailRail({ railRef, onAppend, busy, children }: Pick<PdfPagesProps
 export function PdfPages({
   data,
   attachments,
+  ocrLayers,
   onAppend,
   busy,
   showThumbnails,
@@ -562,12 +570,12 @@ export function PdfPages({
   );
 
   useEffect(() => {
-    const navigation: PdfPagesNavigation = { goTo, anchorZoom };
+    const navigation: PdfPagesNavigation = { goTo, anchorZoom, pages };
     navigationRef.current = navigation;
     return () => {
       if (navigationRef.current === navigation) navigationRef.current = null;
     };
-  }, [anchorZoom, goTo, navigationRef]);
+  }, [anchorZoom, goTo, navigationRef, pages]);
 
   const handleWheel = useCallback(
     (event: WheelEvent) => {
@@ -707,6 +715,7 @@ export function PdfPages({
                 pageNumber={index + 1}
                 size={pageSizes[index] ?? pdf.firstSize}
                 scale={pageScale}
+                ocr={ocrLayers?.get(ocrKey({ pdf, sourcePage }))}
                 thumbnail={false}
                 observe={observePage}
                 active={activePage === index + 1}

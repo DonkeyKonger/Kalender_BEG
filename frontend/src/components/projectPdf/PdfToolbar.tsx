@@ -2,11 +2,12 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeft, ArrowUpRight, Bold, Check, ChevronDown, Circle, Eraser, FileText, Hand,
   Highlighter, History, Italic, LoaderCircle, MessageSquare, Minus, MousePointer2,
-  PaintBucket, PanelLeft, Pencil, Redo2, Ruler, Save, Slash, Square, Type, Underline, Undo2, X,
+  PaintBucket, PanelLeft, Pencil, Redo2, Ruler, Save, ScanText, Slash, Square, Type, Underline, Undo2, X,
 } from "lucide-react";
 import { inks, markers, type Preferences, type Tool } from "./annotations";
 import type { PdfZoom } from "./zoom";
 import { parsePlanScale, planScales, scaleLabel } from "./measurement";
+import type { OcrAction, OcrProgress } from "./ocrLayout";
 
 type Props = {
   fileName: string; dirty: boolean; busy: boolean; ready: boolean;
@@ -16,6 +17,7 @@ type Props = {
   thumbnails: boolean; onThumbnails: () => void;
   scale: number; zoom: PdfZoom; onZoom: (zoom: PdfZoom) => void;
   measureRatio: number | null; selectedRatio?: number; onMeasure: (ratio: number) => void;
+  ocrProgress: OcrProgress | null; hasOcr: boolean; onOcr: (action: OcrAction) => void;
   tool: Tool; mode: Tool; onTool: (tool: Tool) => void;
   prefs: Preferences; onStyle: (change: Partial<Preferences>) => void;
 };
@@ -179,6 +181,18 @@ export function PdfToolbar(p: Props) {
             <ScalePicker ratio={p.measureRatio} onChoose={p.onMeasure} />
           </Popover>}
         {selectTool("erase", "Anmerkung entfernen", <Eraser />)}
+        <i />
+        {p.ocrProgress ?
+          <button type="button" onClick={() => p.onOcr("cancel")} title="Texterkennung abbrechen" aria-label="Texterkennung abbrechen">
+            <LoaderCircle className="pp-spin" /><span role="status">Seite {p.ocrProgress.page} / {p.ocrProgress.total}</span><X />
+          </button> :
+          <Popover name="ocr" label="Text erkennen" disabled={!p.ready} align="right" active={p.hasOcr}
+            content={<><ScanText /><span className="pp-caption">Text erkennen</span></>}>
+            <button type="button" onClick={() => p.onOcr("page")}>Aktuelle Seite</button>
+            <button type="button" onClick={() => p.onOcr("missing")}>Alle Seiten ohne Text</button>
+            {p.hasOcr && <button type="button" onClick={() => p.onOcr("reset")}>Texterkennung zurücksetzen</button>}
+            <small>Deutsch · lokal im Browser<br />Die Textebene gilt für diese Ansicht. Markierungen lassen sich speichern.</small>
+          </Popover>}
         <div className="pp-spacer" />
         <div className="pp-options">
           {tool === "measure" && <span className="pp-measure-hint">Strecke ziehen · ⇧ für waagerecht oder senkrecht</span>}

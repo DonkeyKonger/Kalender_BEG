@@ -16,13 +16,16 @@
     "@capacitor/core": "^8.3.4",
     "@capacitor/filesystem": "^8.1.2",
     "@capacitor/push-notifications": "^8.1.1",
+    "@tesseract.js-data/deu": "1.0.0",
     "leaflet": "^1.9.4",
     "lucide-react": "^0.540.0",
     "pdfjs-dist": "^6.0.227",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-leaflet": "^5.0.0",
-    "react-router-dom": "^7.0.0"
+    "react-router-dom": "^7.0.0",
+    "tesseract.js": "6.0.1",
+    "tesseract.js-core": "6.1.2"
   },
   "devDependencies": {
     "@capacitor/cli": "^8.3.4",
