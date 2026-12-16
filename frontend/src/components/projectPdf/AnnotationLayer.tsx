@@ -36,7 +36,7 @@ function Drawing({ shape }: { shape: Shape }) {
 }
 
 function Artwork({ value, editing }: { value: Exclude<Annotation, Measurement>; editing: boolean }) {
-  if (value.kind === "highlight") return <g fill={value.color} opacity={.53}>
+  if (value.kind === "highlight") return <g fill={value.color}>
     {value.rects.map((rect, i) => <rect key={i} {...rect} />)}
   </g>;
   if ("points" in value) return <Drawing shape={value} />;

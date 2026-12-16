@@ -1,4 +1,4 @@
-import { createContext, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
+import { createContext, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent } from "react";
 import { ChevronDown, ChevronUp, History, LoaderCircle, RotateCcw, X } from "lucide-react";
 import { loadCompatiblePdfJs } from "../../lib/pdfJsCompatibility";
 import type { ProjectFolderDocumentItem } from "../../types/site";
@@ -82,6 +82,7 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
   const selected = edit.items[edit.selected];
   const dirty = Boolean(source && (hasNewPages || source.annotations !== edit.items || edit.draft));
   const canEdit = Boolean(source && !busy && !preview);
+  const marking = canEdit && tool === "highlight";
   const activeItems = preview?.file.annotations ?? edit.items;
   const byPage = useMemo(() => {
     const pages = new Map<number, Entry[]>();
@@ -194,7 +195,7 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
   }
 
   function highlight() {
-    if (!canEdit || tool !== "highlight") return;
+    if (!marking) return;
     const marks = selectedTextMarks(dialog.current!, prefs.marker);
     if (marks.length) setEdit(record(edit, [...edit.items, ...marks]));
   }
@@ -362,7 +363,8 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
       <button type="button" disabled={busy || dirty || !count} onClick={restore}><RotateCcw />Wiederherstellen</button>
       {dirty && <span>Vor der Wiederherstellung bitte Änderungen am Original sichern oder verwerfen.</span>}
     </div>}
-    <div className="pp-body" onMouseUp={highlight}>
+    <div className={marking ? "pp-body is-marking" : "pp-body"} onMouseUp={highlight}
+      style={marking ? { "--pp-marker": prefs.marker } as CSSProperties : undefined}>
       {source ? <Overlay.Provider value={renderOverlay}><Pages key={preview ? "version" : "current"}
         data={preview?.file.data ?? source.data} showThumbnails={thumbnails}
         attachments={preview ? undefined : edit.attachments} onAppend={preview ? undefined : onAppend} busy={busy}

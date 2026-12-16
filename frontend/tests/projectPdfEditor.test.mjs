@@ -458,7 +458,7 @@ test("text wrapping, note placement and vector paths are deterministic", () => {
   assert.match(annotations.arrowPath({ x: 0, y: 0 }, { x: 20, y: 0 }, 2), /^M0 0 L20 0 M/);
 });
 
-test("selected PDF text becomes clipped page-space highlight rectangles", () => {
+test("PDF highlights keep individual letters and spaces, including whitespace-only PDF.js spans", () => {
   const textNode = { textContent: "hello" };
   const selectionRange = {
     commonAncestorContainer: textNode,
@@ -504,6 +504,7 @@ test("selected PDF text becomes clipped page-space highlight rectangles", () => 
       setStart(_node, value) { start = value; },
       setEnd(_node, value) { end = value; },
       toString: () => textNode.textContent.slice(start, end),
+      get collapsed() { return start === end; },
       getClientRects: () => [{ left: 12, top: 24, right: 52, bottom: 44 }],
     };
   };
@@ -515,6 +516,21 @@ test("selected PDF text becomes clipped page-space highlight rectangles", () => 
       rects: [{ x: 1, y: 2, width: 20, height: 10 }],
     }]);
     assert.equal(cleared, true);
+
+    for (const [text, start, end] of [["Bau", 1, 2], ["A B", 1, 2], [" ", 0, 1], ["\u00a0", 0, 1]]) {
+      textNode.textContent = text;
+      selectionRange.startOffset = start;
+      selectionRange.endOffset = end;
+      cleared = false;
+      const [mark] = annotations.selectedTextMarks(viewer, "#00efa6");
+      assert.equal(mark.color, "#00efa6");
+      assert.equal(mark.rects.length, 1);
+      assert.equal(cleared, true);
+    }
+    selectionRange.endOffset = selectionRange.startOffset;
+    cleared = false;
+    assert.deepEqual(annotations.selectedTextMarks(viewer, "#00efa6"), []);
+    assert.equal(cleared, false);
   } finally {
     globalThis.document.createTreeWalker = originalWalker;
     globalThis.document.createRange = originalRange;

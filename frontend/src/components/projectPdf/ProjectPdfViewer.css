@@ -4,6 +4,7 @@ html:has(.project-pdf-viewer[open]) { overflow: hidden; }
   --pp-navy: #10283f;
   --pp-ink: #193553;
   --pp-border: #cfdae6;
+  --pp-marker-opacity: 53%;
   position: fixed;
   inset: 0;
   width: 100vw;
@@ -239,7 +240,13 @@ html:has(.project-pdf-viewer[open]) { overflow: hidden; }
   touch-action: none;
 }
 .pp-annotations > svg { display: block; position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; }
-.pp-marks { mix-blend-mode: multiply; }
+/* The browser paints the selection during the drag. Only mouseup creates SVG marks. */
+.pp-body.is-marking .textLayer, .pp-marks { mix-blend-mode: multiply; }
+.pp-body.is-marking .textLayer ::selection {
+  background-color: color-mix(in srgb, var(--pp-marker) var(--pp-marker-opacity), transparent);
+}
+.pp-body.is-marking .textLayer br::selection { background-color: transparent; }
+.pp-marks [data-kind=highlight] { opacity: var(--pp-marker-opacity); }
 .pp-annotations[data-mode=erase] .pp-artwork { pointer-events: none; }
 .pp-annotations[data-mode=erase] .pp-artwork g[data-annotation] { pointer-events: visiblePainted; }
 .pp-annotations:not([data-mode=select],[data-mode=hand],[data-mode=highlight]) {

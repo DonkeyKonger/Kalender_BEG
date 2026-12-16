@@ -195,12 +195,13 @@ export function selectedTextMarks(viewer: HTMLElement, color: string): Mark[] {
     const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
     let node: Node | null;
     while ((node = walker.nextNode())) {
-      if (!range.intersectsNode(node) || !node.textContent?.trim()) continue;
+      if (!range.intersectsNode(node) || !node.textContent) continue;
       const part = document.createRange();
       part.selectNodeContents(node);
       if (range.startContainer === node) part.setStart(node, range.startOffset);
       if (range.endContainer === node) part.setEnd(node, range.endOffset);
-      if (!part.toString().trim()) continue;
+      // A selected space has a width and should remain highlighted on release.
+      if (part.collapsed) continue;
       for (const r of part.getClientRects()) {
         const x = Math.max(0, r.left - frame.left), y = Math.max(0, r.top - frame.top);
         const width = Math.min(frame.width, r.right - frame.left) - x;

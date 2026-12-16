@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-const [componentSource, styles] = await Promise.all([
+const [componentSource, styles, viewerSource, viewerStyles] = await Promise.all([
   readFile(new URL("../src/components/projectPdf/PdfPages.tsx", import.meta.url), "utf8"),
   readFile(new URL("../src/components/projectPdf/PdfPages.css", import.meta.url), "utf8"),
+  readFile(new URL("../src/components/projectPdf/ProjectPdfViewer.tsx", import.meta.url), "utf8"),
+  readFile(new URL("../src/components/projectPdf/ProjectPdfViewer.css", import.meta.url), "utf8"),
 ]);
 
 test("project PDF pages use the compatible worker without transferring caller-owned version data", () => {
@@ -32,6 +34,14 @@ test("selectable PDF.js text and viewer overlays share the page coordinate syste
   assert.match(componentSource, /renderOverlay\(pageNumber, size\.width, size\.height, scale, thumbnail\)/);
   assert.match(styles, /\.pdf-pages \.textLayer :is\(span, br\)[\s\S]*user-select:\s*text;/);
   assert.match(styles, /\.pdf-pages \.textLayer ::selection[\s\S]*background:/);
+});
+
+test("live text selection uses the active marker and the same opacity as the saved overlay", () => {
+  assert.match(viewerSource, /marking = canEdit && tool === "highlight"/);
+  assert.match(viewerSource, /marking \? "pp-body is-marking" : "pp-body"/);
+  assert.match(viewerSource, /"--pp-marker": prefs\.marker/);
+  assert.match(viewerStyles, /\.is-marking \.textLayer ::selection\s*\{[^}]*var\(--pp-marker\) var\(--pp-marker-opacity\)/);
+  assert.match(viewerStyles, /\.pp-marks \[data-kind=highlight\]\s*\{\s*opacity: var\(--pp-marker-opacity\)/);
 });
 
 test("hand panning and modified-wheel zoom remain explicit viewer interactions", () => {
