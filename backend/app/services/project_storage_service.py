@@ -641,6 +641,298 @@ class ProjectStorageService:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Ordner können nicht heruntergeladen werden.")
         return _document_item(drive_item)
 
+    def read_pdf_from_folder(
+        self,
+        *,
+        drive_id: str | None,
+        folder_item_id: str | None,
+        item_id: str,
+        expected_etag: str | None = None,
+        version_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Read one stable PDF snapshot from an authorized project folder."""
+        drive_id, folder_item_id = self._require_pdf_storage(drive_id, folder_item_id)
+        item = self._get_pdf_drive_item(
+            drive_id=drive_id,
+            root_folder_item_id=folder_item_id,
+            item_id=item_id,
+        )
+        etag = _require_pdf_item(item, expected_etag=expected_etag)
+        encoded_drive_id = quote(drive_id, safe="")
+        encoded_item_id = quote(item_id, safe="")
+        content_path = f"/drives/{encoded_drive_id}/items/{encoded_item_id}"
+        if version_id is not None:
+            content_path += f"/versions/{quote(version_id, safe='')}"
+        content_path += "/content"
+        try:
+            content, _content_type = self.graph_client.get_content(content_path)
+        except MicrosoftGraphRequestError as error:
+            raise _safe_pdf_graph_exception(error, action="PDF konnte nicht geladen werden") from error
+        _require_pdf_content(content)
+
+        # A content request can race with a replacement. Only return bytes when
+        # the current item still has the version advertised to the caller.
+        fresh_item = self._get_pdf_drive_item(
+            drive_id=drive_id,
+            root_folder_item_id=folder_item_id,
+            item_id=item_id,
+        )
+        _require_pdf_item(fresh_item, expected_etag=etag)
+        return {
+            "content": content,
+            "etag": etag,
+            "filename": item.get("name") or "Dokument.pdf",
+            "item": _document_item(item),
+        }
+
+    def list_pdf_versions(
+        self,
+        *,
+        drive_id: str | None,
+        folder_item_id: str | None,
+        item_id: str,
+    ) -> list[dict[str, Any]]:
+        drive_id, folder_item_id = self._require_pdf_storage(drive_id, folder_item_id)
+        item = self._get_pdf_drive_item(
+            drive_id=drive_id,
+            root_folder_item_id=folder_item_id,
+            item_id=item_id,
+        )
+        _require_pdf_item(item)
+        versions = self._load_pdf_versions(drive_id=drive_id, item_id=item_id)
+        result: list[dict[str, Any]] = []
+        for index, version in enumerate(versions):
+            version_id = version.get("id")
+            if not isinstance(version_id, str) or not version_id:
+                raise HTTPException(
+                    status.HTTP_502_BAD_GATEWAY,
+                    "OneDrive lieferte eine ungültige PDF-Version.",
+                )
+            result.append(
+                {
+                    "id": version_id,
+                    "modified": version.get("lastModifiedDateTime")
+                    if isinstance(version.get("lastModifiedDateTime"), str)
+                    else None,
+                    "author": _version_author(version),
+                    # Microsoft Graph returns drive item versions newest first.
+                    "current": bool(version.get("current", index == 0)),
+                }
+            )
+        return result
+
+    def save_pdf_to_folder(
+        self,
+        *,
+        drive_id: str | None,
+        folder_item_id: str | None,
+        item_id: str,
+        expected_etag: str,
+        content: bytes,
+        flatten: bool,
+    ) -> dict[str, Any]:
+        drive_id, folder_item_id = self._require_pdf_storage(drive_id, folder_item_id)
+        _require_pdf_content(content)
+        item = self._get_pdf_drive_item(
+            drive_id=drive_id,
+            root_folder_item_id=folder_item_id,
+            item_id=item_id,
+        )
+        _require_pdf_item(item, expected_etag=expected_etag)
+        if flatten:
+            return self._save_flattened_pdf_copy(
+                drive_id=drive_id,
+                folder_item_id=folder_item_id,
+                source_item=item,
+                content=content,
+            )
+
+        # Replacing the existing drive item is what creates a OneDrive version.
+        # Refuse the mutation if the version-history API is unavailable.
+        self._load_pdf_versions(drive_id=drive_id, item_id=item_id, check_only=True)
+        try:
+            updated = self.graph_client.put_content(
+                f"/drives/{quote(drive_id, safe='')}/items/{quote(item_id, safe='')}/content",
+                content,
+                content_type="application/pdf",
+                if_match=expected_etag,
+            )
+        except MicrosoftGraphRequestError as error:
+            raise _safe_pdf_graph_exception(error, action="PDF konnte nicht gespeichert werden") from error
+        return _pdf_mutation_result(updated, source_item_id=item_id, require_new_item=False)
+
+    def restore_pdf_version(
+        self,
+        *,
+        drive_id: str | None,
+        folder_item_id: str | None,
+        item_id: str,
+        version_id: str,
+        expected_etag: str,
+    ) -> dict[str, Any]:
+        historical = self.read_pdf_from_folder(
+            drive_id=drive_id,
+            folder_item_id=folder_item_id,
+            item_id=item_id,
+            version_id=version_id,
+            expected_etag=expected_etag,
+        )
+        return self.save_pdf_to_folder(
+            drive_id=drive_id,
+            folder_item_id=folder_item_id,
+            item_id=item_id,
+            expected_etag=expected_etag,
+            content=historical["content"],
+            flatten=False,
+        )
+
+    def _require_pdf_storage(
+        self, drive_id: str | None, folder_item_id: str | None
+    ) -> tuple[str, str]:
+        if not self.config.ms_graph_enabled:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "MS_GRAPH_ENABLED is false.")
+        if not drive_id or not folder_item_id:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "SharePoint-Ordner ist noch nicht angebunden.",
+            )
+        return drive_id, folder_item_id
+
+    def _get_pdf_drive_item(
+        self,
+        *,
+        drive_id: str,
+        root_folder_item_id: str,
+        item_id: str,
+    ) -> dict[str, Any]:
+        try:
+            item = self.graph_client.get(
+                f"/drives/{quote(drive_id, safe='')}/items/{quote(item_id, safe='')}"
+                "?$select=id,name,webUrl,size,eTag,createdDateTime,lastModifiedDateTime,"
+                "file,folder,parentReference,remoteItem"
+            )
+        except MicrosoftGraphRequestError as error:
+            raise _safe_pdf_graph_exception(error, action="PDF-Metadaten konnten nicht geladen werden") from error
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("id"), str)
+            or not item.get("id")
+        ):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "PDF-Datei nicht gefunden.")
+        parent_reference = item.get("parentReference")
+        parent_drive_id = (
+            parent_reference.get("driveId") if isinstance(parent_reference, dict) else None
+        )
+        if parent_drive_id is not None and parent_drive_id != drive_id:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "PDF-Datei nicht gefunden.")
+        if item.get("id") != root_folder_item_id and not self._is_item_inside_folder(
+            drive_id=drive_id,
+            root_folder_item_id=root_folder_item_id,
+            item=item,
+        ):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "PDF-Datei nicht gefunden.")
+        return item
+
+    def _load_pdf_versions(
+        self, *, drive_id: str, item_id: str, check_only: bool = False
+    ) -> list[dict[str, Any]]:
+        collection = f"/drives/{quote(drive_id, safe='')}/items/{quote(item_id, safe='')}/versions"
+        path = collection + ("?$select=id" if check_only else "?$select=id,lastModifiedDateTime,lastModifiedBy")
+        versions: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        while path:
+            if path in seen or len(seen) >= 100:
+                raise HTTPException(502, "Versionsverlauf konnte nicht vollständig geladen werden.")
+            seen.add(path)
+            try:
+                response = self.graph_client.get(path)
+            except MicrosoftGraphRequestError as error:
+                detail = "OneDrive-Versionshistorie ist nicht verfügbar. Das Original wurde nicht geändert."
+                if error.status_code:
+                    detail += f" Graph-Status {error.status_code}."
+                raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail) from error
+            batch = response.get("value") if isinstance(response, dict) else None
+            if not isinstance(batch, list) or not batch or not all(
+                isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"] for item in batch
+            ):
+                raise HTTPException(
+                    status.HTTP_502_BAD_GATEWAY,
+                    "OneDrive lieferte keine gültige Versionshistorie. Das Original wurde nicht geändert.",
+                )
+            versions.extend(batch)
+            next_link = response.get("@odata.nextLink")
+            if check_only or not next_link:
+                break
+            base_url = self.config.ms_graph_base_url.rstrip("/")
+            if not isinstance(next_link, str) or not next_link.startswith(base_url + collection + "?"):
+                raise HTTPException(502, "Ungültige Folgeseite im Versionsverlauf.")
+            path = next_link[len(base_url):]
+        return versions
+
+    def _save_flattened_pdf_copy(
+        self,
+        *,
+        drive_id: str,
+        folder_item_id: str,
+        source_item: dict[str, Any],
+        content: bytes,
+    ) -> dict[str, Any]:
+        parent_item_id = _parent_reference_id(source_item)
+        if not parent_item_id:
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, "OneDrive lieferte keinen Dateiordner.")
+        if parent_item_id != folder_item_id:
+            parent = self._get_descendant_drive_item(
+                drive_id=drive_id,
+                root_folder_item_id=folder_item_id,
+                item_id=parent_item_id,
+            )
+            if not isinstance(parent.get("folder"), dict):
+                raise HTTPException(status.HTTP_404_NOT_FOUND, "Dateiordner nicht gefunden.")
+
+        existing_names = {
+            str(item.get("name") or "").casefold()
+            for item in self.list_folder_children(
+                drive_id=drive_id,
+                folder_item_id=parent_item_id,
+            )
+        }
+        source_name = str(source_item.get("name") or "Dokument.pdf")
+        stem = Path(source_name).stem[:120] or "Dokument"
+        stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
+        base = f"{stem}_fest_{stamp}"
+        for counter in range(1, 1000):
+            suffix = "" if counter == 1 else f"_{counter}"
+            candidate = f"{base}{suffix}.pdf"
+            if candidate.casefold() in existing_names:
+                continue
+            path = (
+                f"/drives/{quote(drive_id, safe='')}/items/{quote(parent_item_id, safe='')}:"
+                f"/{quote(candidate, safe='')}:/content?@microsoft.graph.conflictBehavior=fail"
+            )
+            try:
+                created = self.graph_client.put_content(
+                    path,
+                    content,
+                    content_type="application/pdf",
+                    if_none_match="*",
+                )
+            except MicrosoftGraphRequestError as error:
+                if error.status_code in {409, 412}:
+                    existing_names.add(candidate.casefold())
+                    continue
+                raise _safe_pdf_graph_exception(
+                    error, action="Feste PDF-Kopie konnte nicht gespeichert werden"
+                ) from error
+            return _pdf_mutation_result(
+                created,
+                source_item_id=str(source_item.get("id") or ""),
+                require_new_item=True,
+            )
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Für die feste PDF-Kopie konnte kein eindeutiger Dateiname erzeugt werden.",
+        )
+
     def move_file_from_folder(
         self, *, drive_id: str | None, folder_item_id: str | None, item_id: str,
         target_drive_id: str | None, target_folder_item_id: str | None,
@@ -1218,6 +1510,92 @@ def _document_item(item: dict[str, Any]) -> dict[str, Any]:
         "file_extension": _file_extension(name) if isinstance(name, str) and not is_folder else None,
         "is_folder": is_folder,
     }
+
+
+def _require_pdf_item(
+    item: dict[str, Any], *, expected_etag: str | None = None
+) -> str:
+    name = item.get("name")
+    file_info = item.get("file") if isinstance(item.get("file"), dict) else None
+    mime_type = str(file_info.get("mimeType") or "").split(";", 1)[0].strip().casefold() if file_info else ""
+    if (
+        item.get("remoteItem") is not None
+        or isinstance(item.get("folder"), dict)
+        or not isinstance(name, str)
+        or not name.casefold().endswith(".pdf")
+        or mime_type not in {"application/pdf", "application/x-pdf", "application/octet-stream"}
+    ):
+        raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "Ausgewählte Datei ist keine PDF-Datei.")
+    etag = item.get("eTag") or item.get("@odata.etag")
+    if not isinstance(etag, str) or not etag:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "OneDrive lieferte keine Dateiversion.")
+    if expected_etag is not None and etag != expected_etag:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Die PDF-Datei wurde zwischenzeitlich geändert. Bitte neu laden.",
+        )
+    return etag
+
+
+def _require_pdf_content(content: bytes) -> None:
+    if not isinstance(content, bytes) or b"%PDF-" not in content[:1024]:
+        raise HTTPException(
+            status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            "OneDrive-Inhalt ist keine gültige PDF-Datei.",
+        )
+
+
+def _pdf_mutation_result(
+    item: dict[str, Any], *, source_item_id: str, require_new_item: bool
+) -> dict[str, Any]:
+    if not isinstance(item, dict):
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "OneDrive lieferte kein gespeichertes PDF-Element.")
+    item_id = item.get("id")
+    if not isinstance(item_id, str) or not item_id:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "OneDrive lieferte keine Datei-ID.")
+    if (require_new_item and item_id == source_item_id) or (
+        not require_new_item and item_id != source_item_id
+    ):
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "OneDrive bestätigte nicht das erwartete PDF-Element.")
+    etag = _require_pdf_item(item)
+    return {"etag": etag, "item": _document_item(item)}
+
+
+def _version_author(version: dict[str, Any]) -> str | None:
+    modified_by = version.get("lastModifiedBy")
+    if not isinstance(modified_by, dict):
+        return None
+    for kind in ("user", "application"):
+        identity = modified_by.get(kind)
+        if not isinstance(identity, dict):
+            continue
+        for field in ("displayName", "email", "id"):
+            value = identity.get(field)
+            if isinstance(value, str) and value:
+                return value
+    return None
+
+
+def _safe_pdf_graph_exception(
+    error: MicrosoftGraphRequestError, *, action: str
+) -> HTTPException:
+    if error.status_code == 404:
+        status_code = status.HTTP_404_NOT_FOUND
+    elif error.status_code in {409, 412}:
+        return HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Die PDF-Datei wurde zwischenzeitlich geändert. Bitte neu laden.",
+        )
+    else:
+        status_code = status.HTTP_502_BAD_GATEWAY
+    detail = f"{action}."
+    if error.status_code:
+        detail += f" Graph-Status: {error.status_code}."
+    if error.error_code:
+        detail += f" Code: {error.error_code}."
+    if error.error_message_short:
+        detail += f" {error.error_message_short}"
+    return HTTPException(status_code, detail[:240])
 
 
 def _file_extension(name: str) -> str | None:

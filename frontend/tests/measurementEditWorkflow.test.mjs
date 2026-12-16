@@ -22,7 +22,7 @@ const compiled = await build({
     build.onResolve({ filter: /\?url$/ }, args => ({ path: args.path, namespace: "empty" }));
     build.onLoad({ filter: /.*/, namespace: "empty" }, () => ({ contents: "export default '';", loader: "js" }));
     build.onLoad({ filter: /SiteDetailPage\.tsx$/ }, () => ({ contents: source.replace("function MeasurementReviewTable(", "export function MeasurementReviewTable("), loader: "tsx" }));
-    build.onLoad({ filter: /lib\/api\.ts$/ }, () => ({ contents: "export class ApiError extends Error{}; export const api={}; export const getApiBaseUrl=()=>''; export const getAccessToken=()=>null;", loader: "js" }));
+    build.onLoad({ filter: /lib\/api\.ts$/ }, () => ({ contents: "export class ApiError extends Error{}; export const api={}; export const getApiBaseUrl=()=>''; export const getAccessToken=()=>null; export const authenticatedFetch=()=>{throw new Error('Unexpected request')};", loader: "js" }));
   } }],
 });
 const result = { exports: {} };

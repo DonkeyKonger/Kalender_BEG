@@ -1,3 +1,4 @@
+import json
 import logging
 from hashlib import sha256
 from pathlib import Path
@@ -61,6 +62,10 @@ from app.schemas.project_folder import (
     ProjectFolderFileCount,
     ProjectFolderRead,
     ProjectFolderVisibilityUpdate,
+    ProjectPdfMutationResult,
+    ProjectPdfRestore,
+    ProjectPdfUpdate,
+    ProjectPdfVersion,
     ProjectSubfolderCreate,
 )
 from app.schemas.site import (
@@ -102,6 +107,7 @@ from app.services.project_folder_service import ProjectFolderService, role_can_a
 from app.services.project_folder_template import CURRENT_PROJECT_FOLDER_STRUCTURE_VERSION, standard_child_keys_by_name
 from app.services.project_photo_pdf_service import ProjectPhotoPdfService
 from app.services.project_manager_service import ProjectManagerService
+from app.services.project_pdf_editor import render_pdf, split_pdf
 from app.services.project_storage_service import ProjectStorageService
 from app.services.site_service import SiteService
 from app.services.site_note_service import SiteNoteService
@@ -495,6 +501,135 @@ def get_project_folder_document_content(
     )
 
 
+@router.get("/{site_id}/documents/folders/{folder_key}/items/{item_id}/pdf")
+def get_project_folder_pdf(
+    site_id: int,
+    folder_key: str,
+    item_id: str,
+    current_user: User = Depends(CAN_SITES_WRITE),
+    db: Session = Depends(get_db),
+) -> Response:
+    folder = ProjectFolderService(db).get_project_folder_for_site_by_key(
+        site_id, folder_key, current_user
+    )
+    snapshot = ProjectStorageService().read_pdf_from_folder(
+        drive_id=folder.external_drive_id,
+        folder_item_id=folder.external_item_id,
+        item_id=item_id,
+    )
+    base_pdf, annotations = split_pdf(snapshot["content"])
+    return _pdf_viewer_response(snapshot["etag"], annotations, base_pdf)
+
+
+@router.put(
+    "/{site_id}/documents/folders/{folder_key}/items/{item_id}/pdf",
+    response_model=ProjectPdfMutationResult,
+)
+def update_project_folder_pdf(
+    site_id: int,
+    folder_key: str,
+    item_id: str,
+    payload: ProjectPdfUpdate,
+    current_user: User = Depends(CAN_SITES_WRITE),
+    db: Session = Depends(get_db),
+) -> ProjectPdfMutationResult:
+    folder = ProjectFolderService(db).get_project_folder_for_site_by_key(
+        site_id, folder_key, current_user
+    )
+    storage = ProjectStorageService()
+    snapshot = storage.read_pdf_from_folder(
+        drive_id=folder.external_drive_id,
+        folder_item_id=folder.external_item_id,
+        item_id=item_id,
+        expected_etag=payload.etag,
+    )
+    rendered = render_pdf(snapshot["content"], payload.annotations, payload.flatten)
+    saved = storage.save_pdf_to_folder(
+        drive_id=folder.external_drive_id,
+        folder_item_id=folder.external_item_id,
+        item_id=item_id,
+        expected_etag=payload.etag,
+        content=rendered,
+        flatten=payload.flatten,
+    )
+    if payload.flatten:
+        invalidate_site_counts(db, site_id)
+        db.commit()
+    return ProjectPdfMutationResult.model_validate(saved)
+
+
+@router.get(
+    "/{site_id}/documents/folders/{folder_key}/items/{item_id}/pdf/versions",
+    response_model=list[ProjectPdfVersion],
+)
+def list_project_folder_pdf_versions(
+    site_id: int,
+    folder_key: str,
+    item_id: str,
+    current_user: User = Depends(CAN_SITES_WRITE),
+    db: Session = Depends(get_db),
+) -> list[ProjectPdfVersion]:
+    folder = ProjectFolderService(db).get_project_folder_for_site_by_key(
+        site_id, folder_key, current_user
+    )
+    versions = ProjectStorageService().list_pdf_versions(
+        drive_id=folder.external_drive_id,
+        folder_item_id=folder.external_item_id,
+        item_id=item_id,
+    )
+    return [ProjectPdfVersion.model_validate(version) for version in versions]
+
+
+@router.get(
+    "/{site_id}/documents/folders/{folder_key}/items/{item_id}/pdf/versions/{version_id}"
+)
+def get_project_folder_pdf_version(
+    site_id: int,
+    folder_key: str,
+    item_id: str,
+    version_id: str,
+    current_user: User = Depends(CAN_SITES_WRITE),
+    db: Session = Depends(get_db),
+) -> Response:
+    folder = ProjectFolderService(db).get_project_folder_for_site_by_key(
+        site_id, folder_key, current_user
+    )
+    snapshot = ProjectStorageService().read_pdf_from_folder(
+        drive_id=folder.external_drive_id,
+        folder_item_id=folder.external_item_id,
+        item_id=item_id,
+        version_id=version_id,
+    )
+    base_pdf, annotations = split_pdf(snapshot["content"])
+    return _pdf_viewer_response(snapshot["etag"], annotations, base_pdf)
+
+
+@router.post(
+    "/{site_id}/documents/folders/{folder_key}/items/{item_id}/pdf/versions/{version_id}/restore",
+    response_model=ProjectPdfMutationResult,
+)
+def restore_project_folder_pdf_version(
+    site_id: int,
+    folder_key: str,
+    item_id: str,
+    version_id: str,
+    payload: ProjectPdfRestore,
+    current_user: User = Depends(CAN_SITES_WRITE),
+    db: Session = Depends(get_db),
+) -> ProjectPdfMutationResult:
+    folder = ProjectFolderService(db).get_project_folder_for_site_by_key(
+        site_id, folder_key, current_user
+    )
+    restored = ProjectStorageService().restore_pdf_version(
+        drive_id=folder.external_drive_id,
+        folder_item_id=folder.external_item_id,
+        item_id=item_id,
+        version_id=version_id,
+        expected_etag=payload.etag,
+    )
+    return ProjectPdfMutationResult.model_validate(restored)
+
+
 @router.patch(
     "/{site_id}/documents/folders/{folder_key}/items/{item_id}/caption",
     response_model=ProjectFolderDocumentItem,
@@ -584,6 +719,17 @@ def _thumbnail_response(path: Path) -> FileResponse:
         media_type=THUMBNAIL_MEDIA_TYPE,
         headers={"Cache-Control": "private, max-age=86400"},
     )
+
+
+def _pdf_viewer_response(
+    etag: str, annotations: list[dict], base_pdf: bytes
+) -> Response:
+    metadata = json.dumps(
+        {"etag": etag, "annotations": annotations},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return Response(content=metadata + b"\n" + base_pdf, media_type="application/octet-stream")
 
 
 @router.post(

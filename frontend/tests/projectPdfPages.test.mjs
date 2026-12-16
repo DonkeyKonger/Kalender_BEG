@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+
+const [componentSource, styles] = await Promise.all([
+  readFile(new URL("../src/components/projectPdf/PdfPages.tsx", import.meta.url), "utf8"),
+  readFile(new URL("../src/components/projectPdf/PdfPages.css", import.meta.url), "utf8"),
+]);
+
+test("project PDF pages use the compatible worker without transferring caller-owned version data", () => {
+  assert.match(componentSource, /loadCompatiblePdfJs\(\)/);
+  assert.match(componentSource, /const privateData = data\.slice\(\)/);
+  assert.match(componentSource, /getDocument\(\{ data: privateData \}\)/);
+  assert.match(componentSource, /loadingTask\?\.destroy\(\)/);
+});
+
+test("continuous pages and thumbnails render only near their scroll viewport", () => {
+  assert.match(componentSource, /new IntersectionObserver/);
+  assert.match(componentSource, /usePageObserver\(thumbnailRailRef, "450px 0px"\)/);
+  assert.match(componentSource, /usePageObserver\(viewportRef, "1400px 700px"\)/);
+  assert.match(componentSource, /behavior: "instant"/);
+  assert.match(componentSource, /renderTask\?\.cancel\(\)/);
+  assert.match(componentSource, /canvas\.width = 0;\s*canvas\.height = 0;/);
+  assert.match(componentSource, /data-pdf-page=\{pageNumber\}/);
+  assert.match(componentSource, /data-pdf-thumb=\{thumbnail \? "" : undefined\}/);
+});
+
+test("selectable PDF.js text and viewer overlays share the page coordinate system", () => {
+  assert.match(componentSource, /new loadedPdf\.pdfjs\.TextLayer/);
+  assert.match(componentSource, /className="textLayer"/);
+  assert.match(componentSource, /"--total-scale-factor": String\(scale\)/);
+  assert.match(componentSource, /renderOverlay\(pageNumber, size\.width, size\.height, scale, thumbnail\)/);
+  assert.match(styles, /\.pdf-pages \.textLayer :is\(span, br\)[\s\S]*user-select:\s*text;/);
+  assert.match(styles, /\.pdf-pages \.textLayer ::selection[\s\S]*background:/);
+});
+
+test("hand panning and modified-wheel zoom remain explicit viewer interactions", () => {
+  assert.match(componentSource, /if \(!event\.ctrlKey && !event\.metaKey\) return;/);
+  assert.match(componentSource, /event\.preventDefault\(\)/);
+  assert.match(componentSource, /onZoomRef\.current/);
+  assert.match(componentSource, /setPointerCapture\(event\.pointerId\)/);
+  assert.match(componentSource, /scrollLeft = drag\.left/);
+  assert.match(styles, /\.pdf-pages\.is-hand \.pdf-pages__viewport[\s\S]*cursor:\s*grab;/);
+});

@@ -26,7 +26,7 @@ import { ProjectNoteTextarea } from "../components/ProjectNoteTextarea";
 import { SiteProjectNotes } from "../components/SiteProjectNotes";
 import { ArrowLeft, Building2, CalendarClock, Check, ChevronDown, ChevronLeft, ChevronRight, Download, ExternalLink, File as FileIcon, FileImage, FileSpreadsheet, FileText, Flag, Folder, Mail, MailCheck, MailX, MapPin, Minus, MoreHorizontal, Pencil, Plus, RotateCcw, Ruler, Search, Trash2, UploadCloud, UserPlus, Wrench, X } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, DragEvent as ReactDragEvent, KeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
@@ -124,7 +124,7 @@ import {
   type MeasurementManualStatus,
   type ProjectRecordStatusOption,
 } from "../lib/projectRecordStatuses";
-import { DEFAULT_SITE_COLOR, getSiteColorDisplayValue } from "../lib/siteColors";
+import { DEFAULT_SITE_COLOR } from "../lib/siteColors";
 import { getSiteStatusMenuNavigationIndex } from "../lib/siteStatusMenu";
 import type { AssignmentRead } from "../types/matrix";
 import type { Customer, CustomerCreate } from "../types/customer";
@@ -212,6 +212,8 @@ const emptyCustomerForProjectRecord: CustomerCreate = {
   is_active: true,
   contacts: [],
 };
+
+const ProjectPdfViewer = lazy(() => import("../components/projectPdf/ProjectPdfViewer"));
 
 export function SiteDetailPage() {
   const { user } = useAuth();
@@ -1771,6 +1773,7 @@ export function SiteDetailPage() {
             setFoldersError(null);
           }}
           onRetryDocuments={() => setFolderDocumentsReloadKey((value) => value + 1)}
+          onPdfSaved={(saved) => setFolderDocuments((previous) => previous ? withSavedPdf(previous, saved) : previous)}
         />
       ) : null}
       {activeTab === "assembly-times" ? (
@@ -2415,6 +2418,15 @@ function OverviewTab({
   );
 }
 
+function withSavedPdf(documents: ProjectFolderDocumentList, saved: ProjectFolderDocumentItem) {
+  const found = documents.items.find(entry => entry.id === saved.id);
+  return {
+    ...documents,
+    items: found ? documents.items.map(entry => entry === found ? { ...saved, caption: found.caption } : entry)
+      : [...documents.items, saved],
+  };
+}
+
 function ProjectFoldersPanel({
   site,
   folders,
@@ -2434,6 +2446,7 @@ function ProjectFoldersPanel({
   onDragOverFolder,
   onRetry,
   onRetryDocuments,
+  onPdfSaved,
 }: {
   site: Site;
   folders: ProjectFolder[];
@@ -2453,6 +2466,7 @@ function ProjectFoldersPanel({
   onDragOverFolder: (folderKey: string | null) => void;
   onRetry: () => void;
   onRetryDocuments: () => void;
+  onPdfSaved: (item: ProjectFolderDocumentItem) => void;
 }) {
   const fileCounts = useProjectFolderFileCounts(site.id, folders);
   const { user } = useAuth();
@@ -2564,6 +2578,7 @@ function ProjectFoldersPanel({
                 uploadError={uploadError}
                 onUpload={(files, parentItemId) => onUploadFiles(selectedFolder, files, parentItemId)}
                 onRetry={onRetryDocuments}
+                onPdfSaved={onPdfSaved}
               />
             ) : (
               <div className="project-record-empty-state">Ordner auswählen, um Dateien anzuzeigen.</div>
@@ -2580,6 +2595,7 @@ function ProjectFoldersPanel({
 }
 
 function ProjectFolderDocumentBrowser({
+  onPdfSaved,
   documentDrag,
   siteId,
   projectLabel,
@@ -2595,6 +2611,7 @@ function ProjectFolderDocumentBrowser({
   onRetry,
 }: {
   documentDrag: ProjectDocumentDrag;
+  onPdfSaved: (item: ProjectFolderDocumentItem) => void;
   siteId: number;
   projectLabel: string;
   folder: ProjectFolder;
@@ -2728,6 +2745,7 @@ function ProjectFolderDocumentBrowser({
   const folderNavigationPendingRef = useRef(false);
   const [folderNavigationError, setFolderNavigationError] = useState<string | null>(null);
   const [openingItemId, setOpeningItemId] = useState<string | null>(null);
+  const [pdfFile, setPdfFile] = useState<ProjectFolderDocumentItem | null>(null);
   const [downloadingItemId, setDownloadingItemId] = useState<string | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
@@ -2804,6 +2822,11 @@ function ProjectFolderDocumentBrowser({
       return;
     }
     setOpenError(null);
+    if (canEditMainPage(user, "sites") && window.matchMedia("(min-width: 900px)").matches
+      && !item.is_folder && (getProjectDocumentKind(item) === "pdf" || /\.pdf$/i.test(item.name))) {
+      setPdfFile(item);
+      return;
+    }
     setOpeningItemId(item.id);
     const openedWindow = window.open("about:blank", "_blank");
     if (openedWindow) {
@@ -3122,6 +3145,22 @@ function ProjectFolderDocumentBrowser({
       {downloadError ? <div className="project-record-empty-state is-error"><strong>{downloadError}</strong></div> : null}
       {deleteError ? <div className="project-record-empty-state is-error" role="alert"><strong>{deleteError}</strong></div> : null}
       {deleteMessage ? <div className="project-record-empty-state is-success" role="status">{deleteMessage}</div> : null}
+      {pdfFile && createPortal(
+        <Suspense fallback={<div role="status" className="project-record-empty-state">PDF wird geöffnet …</div>}>
+          <ProjectPdfViewer siteId={siteId} folderKey={folder.folder_key} item={pdfFile}
+            onClose={() => setPdfFile(null)}
+            onSaved={(saved) => {
+              if (saved.id !== pdfFile.id) window.dispatchEvent(new Event("project-files-changed"));
+              setRenamedItems((items) => items[saved.id] ? { ...items, [saved.id]: { ...saved, caption: items[saved.id].caption } } : items);
+              if (!currentLevel) {
+                onPdfSaved(saved);
+                return;
+              }
+              setFolderStack((stack) => stack.map((level) => level.itemId !== currentLevel.itemId ? level : {
+                ...level, documents: withSavedPdf(level.documents, saved),
+              }));
+            }} />
+        </Suspense>, document.body)}
       {createFolderOpen ? (
         <ProjectFolderCreateDialog parentName={currentFolderTitle} onCreate={handleCreateFolder} onClose={() => setCreateFolderOpen(false)} />
       ) : null}

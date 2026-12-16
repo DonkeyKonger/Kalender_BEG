@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -83,3 +84,25 @@ class ProjectFolderDocumentList(BaseModel):
 class ProjectFolderFileCount(BaseModel):
     file_count: int | None = Field(default=None, ge=0)
     refreshing: bool = False
+
+
+class ProjectPdfUpdate(BaseModel):
+    etag: str = Field(min_length=1, max_length=512)
+    annotations: list[dict[str, Any]]
+    flatten: bool = False
+
+
+class ProjectPdfRestore(BaseModel):
+    etag: str = Field(min_length=1, max_length=512)
+
+
+class ProjectPdfVersion(BaseModel):
+    id: str
+    modified: str | None = None
+    author: str | None = None
+    current: bool = False
+
+
+class ProjectPdfMutationResult(BaseModel):
+    etag: str
+    item: ProjectFolderDocumentItem

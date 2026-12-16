@@ -1,0 +1,216 @@
+import { useRef, useState, type PointerEvent } from "react";
+import { Check, Move, X } from "lucide-react";
+import {
+  arrowPath, bounds, calloutPath, clamp, enclosingBox, isNote, move, newNote, noteFont, round,
+  type Annotation, type Note, type Point, type Preferences, type Shape, type Tool,
+} from "./annotations";
+import type { Draft } from "./editor";
+
+export type Entry = { index: number; value: Annotation };
+type Props = {
+  page: number; width: number; height: number; scale: number; thumbnail: boolean;
+  entries: Entry[]; tool: Tool; prefs: Preferences; selected: number;
+  draft: Draft | null; onDraft: (draft: Draft | null) => void; onDone: () => void;
+  onSelect: (index: number) => void; onChange: (value: Annotation, index: number) => void;
+  onDelete: (index: number) => void;
+};
+type Gesture = {
+  id: number; start: Point; index: number; original: Annotation;
+  action: "draw" | "move" | "resize" | "tip";
+};
+
+function Drawing({ shape }: { shape: Shape }) {
+  const { points, color, kind, strokeWidth } = shape;
+  const [a, b] = points;
+  const style = { stroke: color, strokeWidth, fill: "none", strokeLinecap: "round", strokeLinejoin: "round" } as const;
+  if (kind === "rectangle") return <rect {...bounds(points)} {...style} />;
+  if (kind === "ellipse") {
+    const box = bounds(points);
+    return <ellipse cx={box.x + box.width / 2} cy={box.y + box.height / 2} rx={box.width / 2} ry={box.height / 2} {...style} />;
+  }
+  if (kind === "arrow") return <path d={arrowPath(a, b, strokeWidth)} {...style} />;
+  return <polyline points={points.map(p => p.x + "," + p.y).join(" ")} {...style} />;
+}
+
+function Artwork({ value, editing }: { value: Annotation; editing: boolean }) {
+  if (value.kind === "highlight") return <g fill={value.color} opacity={.53}>
+    {value.rects.map((rect, i) => <rect key={i} {...rect} />)}
+  </g>;
+  if ("points" in value) return <Drawing shape={value} />;
+  const { box, tip, fontSize, color, text } = value;
+  return <>
+    {tip && <path d={calloutPath(box, tip)} stroke={color} fill="none" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" />}
+    <rect {...box} fill={value.background ?? "transparent"} stroke={tip ? color : "none"} strokeWidth={1.5} />
+    {!editing && <text x={box.x + 4} y={box.y + 4 + fontSize} fill={color}
+      style={{ font: noteFont(value), textDecoration: value.underline ? "underline" : "none", whiteSpace: "pre" }}>
+      {text.split("\n").map((line, i) => <tspan key={i} x={box.x + 4} y={box.y + 4 + fontSize * (1 + i * 1.25)}>{line}</tspan>)}
+    </text>}
+  </>;
+}
+
+function endPoint(a: Point, b: Point, shape: Shape, width: number, height: number, constrain: boolean) {
+  if (!constrain) return b;
+  const x = b.x - a.x, y = b.y - a.y;
+  if (shape.kind === "rectangle" || shape.kind === "ellipse") {
+    const length = Math.min(Math.max(Math.abs(x), Math.abs(y)), x < 0 ? a.x : width - a.x, y < 0 ? a.y : height - a.y);
+    return { x: a.x + (x < 0 ? -length : length), y: a.y + (y < 0 ? -length : length) };
+  }
+  return Math.abs(x) > Math.abs(y) ? { x: b.x, y: a.y } : { x: a.x, y: b.y };
+}
+
+export function AnnotationLayer(props: Props) {
+  const { page, width, height, scale, tool, prefs, entries, thumbnail, selected, draft, onDraft } = props;
+  const root = useRef<HTMLDivElement>(null);
+  const gesture = useRef<Gesture | null>(null);
+  const [preview, setPreview] = useState<Entry | null>(null);
+  const writing = draft?.value.page === page && !thumbnail ? draft : null;
+  const mouse = (event: PointerEvent): Point => {
+    const rect = root.current!.getBoundingClientRect();
+    return {
+      x: clamp(round((event.clientX - rect.left) / scale), 0, width),
+      y: clamp(round((event.clientY - rect.top) / scale), 0, height),
+    };
+  };
+
+  function start(event: PointerEvent, original: Annotation, index: number, action: Gesture["action"]) {
+    event.preventDefault();
+    event.stopPropagation();
+    root.current!.setPointerCapture(event.pointerId);
+    gesture.current = { id: event.pointerId, start: mouse(event), original, index, action };
+  }
+
+  function begin(event: PointerEvent) {
+    if (event.button !== 0 || thumbnail || tool === "hand" || tool === "highlight") return;
+    if ((event.target as Element).closest("textarea,button")) return;
+    // Keep the focus React gives the new textarea. The browser's default
+    // pointer action would otherwise move it back to the dialog after mount.
+    event.preventDefault();
+    if (draft) { props.onDone(); return; }
+    const hit = (event.target as Element).closest<SVGGElement>("[data-annotation]");
+    const index = hit ? Number(hit.dataset.annotation) : -1;
+    const value = index < 0 ? null : entries.find(a => a.index === index)?.value;
+    if (tool === "erase") {
+      if (value) props.onDelete(index);
+      return;
+    }
+    if (value && isNote(value) && (tool === "text" || tool === "callout")) {
+      onDraft({ value, index, width, height });
+      return;
+    }
+    if (tool === "select") {
+      props.onSelect(index);
+      if (value) start(event, value, index, "move");
+      return;
+    }
+    const a = mouse(event);
+    if (tool === "text" || tool === "callout") {
+      const note = newNote(tool, page, a, a, width, height, prefs);
+      if (tool === "text") onDraft({ index: -1, value: note, width, height });
+      else start(event, note, -1, "draw");
+      return;
+    }
+    start(event, { page, kind: tool, color: prefs.color, strokeWidth: prefs.strokeWidth, points: [a, a] }, -1, "draw");
+  }
+
+  function update(event: PointerEvent, final: boolean) {
+    const g = gesture.current;
+    if (!g || g.id !== event.pointerId) return;
+    const { start: a, original: item, index, action } = g;
+    const b = mouse(event), dx = b.x - a.x, dy = b.y - a.y;
+    const distance = Math.hypot(dx, dy);
+    let next: Annotation = item;
+    if (action === "move") next = move(item, dx, dy, width, height);
+    else if (isNote(item)) {
+      if (action === "resize") next = { ...item, box: { ...item.box,
+        width: clamp(item.box.width + dx, 32, width - item.box.x),
+        height: clamp(item.box.height + dy, item.fontSize * 1.25 + 8, height - item.box.y),
+      } };
+      else if (action === "tip") next = { ...item, tip: b };
+      else next = newNote("callout", page, a, b, width, height, prefs);
+    } else if ("points" in item) {
+      if (item.kind === "pen") {
+        const last = item.points[item.points.length - 1];
+        if (Math.hypot(last.x - b.x, last.y - b.y) > .35 / scale) {
+          item.points.push(b);
+        }
+        next = item;
+      } else next = { ...item, points: [a, endPoint(a, b, item, width, height, item.kind === "ellipse" || event.shiftKey)] };
+    }
+    if (!final) { setPreview({ value: next, index }); return; }
+    gesture.current = null;
+    setPreview(null);
+    if (isNote(next) && (writing || action === "draw")) {
+      onDraft({ value: next, index, width, height });
+    } else if (distance * scale > 1 || ("points" in next && next.kind === "pen" && action === "draw" && next.points.length > 3)) {
+      if ("points" in next && next.kind === "pen" && action === "draw") next = { ...next, points: next.points.slice(1) };
+      props.onChange(next, index);
+    }
+  }
+
+  const editing = writing && preview && isNote(preview.value) ? preview.value : writing?.value;
+  const display = preview || (writing ? { index: writing.index, value: writing.value } : null);
+  const focused = !thumbnail && !writing && tool === "select" && !preview
+    ? entries.find(a => a.index === selected)?.value : null;
+  const shown = display ? [...entries.filter(a => a.index !== display.index), display] : entries;
+  const handleTop = editing && editing.box.y * scale >= 35
+    ? editing.box.y * scale - 33 : editing ? (editing.box.y + editing.box.height) * scale + 2 : 0;
+  const editingGesture = (event: PointerEvent, action: Gesture["action"]) => {
+    if (editing && writing && event.button === 0) start(event, editing, writing.index, action);
+  };
+  return <div ref={root} className="pp-annotations" data-mode={thumbnail ? "hand" : tool} data-scale={scale}
+    onPointerDown={begin} onPointerMove={event => update(event, false)} onPointerUp={event => update(event, true)}
+    onPointerCancel={() => { gesture.current = null; setPreview(null); }}
+    onDoubleClick={event => {
+      if (tool !== "select" || thumbnail || writing) return;
+      const hit = (event.target as Element).closest<SVGGElement>("[data-annotation]");
+      const found = entries.find(a => a.index === (hit ? Number(hit.dataset.annotation) : selected));
+      if (found && isNote(found.value)) onDraft({ index: found.index, value: found.value, width, height });
+    }}>
+    {shown.some(a => a.value.kind === "highlight") &&
+      <svg className="pp-marks" viewBox={"0 0 " + width + " " + height} preserveAspectRatio="none" aria-hidden="true">
+        {shown.map(({ index, value }) => value.kind === "highlight" && <g key={index} data-annotation={index} data-kind={value.kind}>
+          <Artwork value={value} editing={false} />
+        </g>)}
+      </svg>}
+    <svg className="pp-artwork" viewBox={"0 0 " + width + " " + height} preserveAspectRatio="none" aria-hidden="true">
+      {shown.map(({ index, value }) => value.kind !== "highlight" && <g key={index} data-annotation={index} data-kind={value.kind}>
+        <Artwork value={value} editing={Boolean(writing && writing.index === index)} />
+      </g>)}
+      {focused && <rect {...enclosingBox(focused)} fill="none" stroke="#1564b9" strokeDasharray="4 3"
+        strokeWidth={1.5} vectorEffect="non-scaling-stroke" pointerEvents="none" />}
+    </svg>
+    {editing && writing && <>
+      <textarea className="pp-text-input" aria-label="Anmerkung" autoFocus spellCheck={false}
+        maxLength={3000} placeholder="Text" value={editing.text}
+        style={{
+          left: editing.box.x * scale, top: editing.box.y * scale,
+          width: editing.box.width, height: editing.box.height, transform: "scale(" + scale + ")",
+          color: editing.color, font: noteFont(editing), lineHeight: "1.25",
+          textDecoration: editing.underline ? "underline" : "none",
+        }}
+        onChange={event => onDraft({ ...writing, value: { ...editing, text: event.target.value } })}
+        onKeyDown={event => {
+          if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); props.onDone(); }
+        }} />
+      <div className="pp-grip" style={{ left: clamp(editing.box.x * scale, 0, width * scale - 110), top: handleTop }}>
+        <button type="button" className="pp-move" title="Textfeld verschieben" aria-label="Textfeld verschieben"
+          onPointerDown={event => editingGesture(event, "move")}
+          onKeyDown={event => {
+            if (!event.key.startsWith("Arrow")) return;
+            event.preventDefault();
+            const dx = Number(event.key === "ArrowRight") - Number(event.key === "ArrowLeft");
+            const dy = Number(event.key === "ArrowDown") - Number(event.key === "ArrowUp");
+            onDraft({ ...writing, value: move(editing, dx, dy, width, height) as Note });
+          }}><Move size={16} /></button>
+        <button type="button" title="Text übernehmen" aria-label="Text übernehmen" onClick={props.onDone}><Check size={16} /></button>
+        <button type="button" title="Abbrechen" aria-label="Texteingabe abbrechen" onClick={() => onDraft(null)}><X size={15} /></button>
+      </div>
+      <button type="button" className="pp-handle pp-resize" title="Größe ändern" aria-label="Größe ändern"
+        style={{ left: (editing.box.x + editing.box.width) * scale, top: (editing.box.y + editing.box.height) * scale }}
+        onPointerDown={event => editingGesture(event, "resize")} />
+      {editing.tip && <button type="button" className="pp-handle pp-tip" title="Pfeilspitze verschieben" aria-label="Pfeilspitze verschieben"
+        style={{ left: editing.tip.x * scale, top: editing.tip.y * scale }}
+        onPointerDown={event => editingGesture(event, "tip")} />}
+    </>}
+  </div>;
+}

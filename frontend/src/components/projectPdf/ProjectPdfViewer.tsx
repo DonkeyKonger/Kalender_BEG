@@ -1,0 +1,318 @@
+import { createContext, memo, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { ChevronDown, ChevronUp, History, LoaderCircle, RotateCcw, X } from "lucide-react";
+import { loadCompatiblePdfJs } from "../../lib/pdfJsCompatibility";
+import type { ProjectFolderDocumentItem } from "../../types/site";
+import { defaults, isNote, preferencesFor, selectedTextMarks, type Preferences, type Tool } from "./annotations";
+import { changeDraft, editor, finishDraft, historyStep, record, remove, replace, type Draft } from "./editor";
+import { AnnotationLayer, type Entry } from "./AnnotationLayer";
+import { PdfPages, type PdfPagesNavigation, type PdfPagesProps } from "./PdfPages";
+import { PdfToolbar } from "./PdfToolbar";
+import { projectPdfApi, type PdfSource, type Version } from "./projectPdfApi";
+import "./ProjectPdfViewer.css";
+
+// Only visible annotations subscribe to editor changes. Typing in a long document
+// must not rebuild every page and thumbnail placeholder on each keystroke.
+const Pages = memo(PdfPages);
+const Overlay = createContext<PdfPagesProps["renderOverlay"]>(() => null);
+const renderPage: PdfPagesProps["renderOverlay"] = (...args) => (
+  <Overlay.Consumer>{render => render(...args)}</Overlay.Consumer>
+);
+
+type ViewerProps = {
+  siteId: number;
+  folderKey: string;
+  item: ProjectFolderDocumentItem;
+  onClose: () => void;
+  onSaved: (item: ProjectFolderDocumentItem) => void;
+};
+
+function errorText(error: unknown) {
+  return error instanceof Error ? error.message : "Die PDF-Anfrage ist fehlgeschlagen.";
+}
+
+function formatVersion(v: Version) {
+  return v.modified ? new Date(v.modified).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" }) : "Version " + v.id;
+}
+
+export default function ProjectPdfViewer({ siteId, folderKey, item, onSaved, onClose }: ViewerProps) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const navigation = useRef<PdfPagesNavigation | null>(null);
+  const api = useMemo(() => projectPdfApi(siteId, folderKey, item.id), [siteId, folderKey, item.id]);
+  const [source, setSource] = useState<PdfSource | null>(null);
+  const [preview, setPreview] = useState<{ file: PdfSource; version: Version } | null>(null);
+  const [versionsOpen, setVersionsOpen] = useState(false);
+  const [versions, setVersions] = useState<Version[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [reload, setReload] = useState(0);
+  const [page, setPage] = useState(1);
+  const [count, setCount] = useState(0);
+  const [scale, setScale] = useState(1);
+  const [zoom, setZoom] = useState<PdfPagesProps["zoom"]>("width");
+  const [thumbnails, setThumbnails] = useState(true);
+  const [tool, setTool] = useState<Tool>("highlight");
+  const [prefs, setPrefs] = useState(defaults);
+  const [edit, setEdit] = useState(() => editor([]));
+  const selected = edit.items[edit.selected];
+  const dirty = Boolean(source && (source.annotations !== edit.items || edit.draft));
+  const canEdit = Boolean(source && !busy && !preview);
+  const activeItems = preview?.file.annotations ?? edit.items;
+  const byPage = useMemo(() => {
+    const pages = new Map<number, Entry[]>();
+    activeItems.forEach((value, index) => {
+      if (!pages.has(value.page)) pages.set(value.page, []);
+      pages.get(value.page)!.push({ index, value });
+    });
+    return pages;
+  }, [activeItems]);
+
+  useEffect(() => {
+    const modal = dialog.current!;
+    modal.showModal();
+    return () => modal.close();
+  }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadCompatiblePdfJs().catch(() => undefined);
+    api.read(controller.signal).then(file => {
+      if (controller.signal.aborted) return;
+      setSource(file);
+      setEdit(editor(file.annotations));
+    }).catch(reason => {
+      if (!controller.signal.aborted) setError(errorText(reason));
+    });
+    return () => controller.abort();
+  }, [api, reload]);
+  useEffect(() => {
+    if (!versionsOpen) return;
+    const controller = new AbortController();
+    api.versions(controller.signal).then(list => {
+      if (!controller.signal.aborted) setVersions(list);
+    }).catch(reason => {
+      if (controller.signal.aborted) return;
+      setError(errorText(reason));
+      setVersionsOpen(false);
+    });
+    return () => controller.abort();
+  }, [api, versionsOpen]);
+  useEffect(() => {
+    if (!dirty && !busy) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = true; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty, busy]);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(""), 5200);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  function close() {
+    if (!busy && (!dirty || window.confirm("Ungespeicherte Änderungen am Original verwerfen und PDF schließen?"))) onClose();
+  }
+
+  function complete() {
+    try {
+      const completed = finishDraft(edit);
+      setEdit(completed);
+      return completed;
+    } catch (reason) {
+      setError(errorText(reason));
+      return null;
+    }
+  }
+
+  function onDraft(draft: Draft | null) {
+    if (draft && !edit.draft) setPrefs(preferencesFor(draft.value, prefs));
+    const next = { ...edit, draft, selected: -1 };
+    setEdit(draft ? changeDraft(next, draft.value) : next);
+  }
+
+  function setStyle(change: Partial<Preferences>) {
+    setPrefs({ ...prefs, ...change });
+    if (edit.draft) {
+      setEdit(changeDraft(edit, { ...edit.draft.value, ...change }));
+      dialog.current?.querySelector("textarea")?.focus({ preventScroll: true });
+    } else if (selected) {
+      if (isNote(selected)) return;
+      const value = selected.kind === "highlight" ? { ...selected, color: change.marker ?? selected.color } : { ...selected, ...change };
+      setEdit(replace(edit, edit.selected, value));
+    }
+  }
+
+  function selectTool(next: Tool) {
+    const done = complete();
+    if (!done) return;
+    window.getSelection()?.removeAllRanges();
+    setEdit({ ...done, selected: -1 });
+    setTool(next);
+  }
+
+  function highlight() {
+    if (!canEdit || tool !== "highlight") return;
+    const marks = selectedTextMarks(dialog.current!, prefs.marker);
+    if (marks.length) setEdit(record(edit, [...edit.items, ...marks]));
+  }
+
+  async function save(flatten: boolean) {
+    if (!canEdit || !source || !count) return;
+    const completed = complete();
+    if (!completed || (!flatten && completed.items === source.annotations)) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    setVersionsOpen(false);
+    try {
+      const result = await api.save(source.etag, completed.items, flatten);
+      if (flatten) {
+        setNotice("„" + result.item.name + "“ als feste Kopie gespeichert. Das Original bleibt unverändert.");
+      } else {
+        setSource({ ...source, etag: result.etag, annotations: completed.items });
+        setNotice("Änderungen gespeichert");
+      }
+      onSaved(result.item);
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const previewRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => previewRequest.current?.abort(), []);
+  async function showVersion(version: Version) {
+    if (busy) return;
+    if (version.current) { setPreview(null); setVersionsOpen(false); return; }
+    setBusy(true);
+    setError("");
+    const controller = new AbortController();
+    previewRequest.current = controller;
+    try {
+      const file = await api.read(controller.signal, version.id);
+      setPreview({ file, version });
+      setVersionsOpen(false);
+      setTool("select");
+    } catch (reason) {
+      if (!controller.signal.aborted) setError(errorText(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function restore() {
+    if (!source || !preview || busy || dirty) return;
+    if (!window.confirm("Aktuelle PDF durch die Version vom " + formatVersion(preview.version) + " ersetzen?")) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api.restore(source.etag, preview.version.id);
+      setSource({ ...preview.file, etag: result.etag });
+      setEdit(editor(preview.file.annotations));
+      setPreview(null);
+      setVersionsOpen(false);
+      setNotice("Version wiederhergestellt");
+      onSaved(result.item);
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function keyDown(event: KeyboardEvent) {
+    event.stopPropagation();
+    const key = event.key.toLowerCase();
+    const mod = event.ctrlKey || event.metaKey;
+    if (key === "escape") {
+      event.preventDefault();
+      if (busy) return;
+      if (versionsOpen) setVersionsOpen(false);
+      else if (preview) setPreview(null);
+      else if (edit.draft) onDraft(null);
+      else if (selected) setEdit({ ...edit, selected: -1 });
+      else close();
+    } else if (mod && key === "s") {
+      event.preventDefault();
+      void save(false);
+    } else if (canEdit && !edit.draft && !(event.target instanceof HTMLInputElement)) {
+      if (mod && (key === "z" || key === "y")) {
+        event.preventDefault();
+        setEdit(historyStep(edit, event.shiftKey || key === "y" ? "redo" : "undo"));
+      } else if (selected && (key === "backspace" || key === "delete")) {
+        event.preventDefault();
+        setEdit(remove(edit, edit.selected));
+      }
+    }
+  }
+
+  const renderOverlay: PdfPagesProps["renderOverlay"] = (n, width, height, factor, thumbnail) => (
+    <AnnotationLayer page={n} width={width} height={height} scale={factor} thumbnail={thumbnail}
+      entries={byPage.get(n) ?? []} tool={canEdit ? tool : "hand"} prefs={prefs}
+      selected={preview ? -1 : edit.selected} draft={preview ? null : edit.draft} onDraft={onDraft} onDone={complete}
+      onSelect={index => {
+        setPrefs(preferencesFor(edit.items[index], prefs));
+        setEdit({ ...edit, selected: index });
+      }}
+      onChange={(value, index) => setEdit(index < 0 ? record(edit, [...edit.items, value]) : replace(edit, index, value))}
+      onDelete={index => setEdit(remove(edit, index))} />
+  );
+
+  return <dialog ref={dialog} className="project-pdf-viewer" aria-label={"PDF " + item.name}
+    onKeyDown={keyDown} onCancel={event => { event.preventDefault(); close(); }}>
+    <div inert={busy} className="pp-bars">
+      <PdfToolbar fileName={item.name} dirty={dirty} busy={busy} ready={!!source && !!count} preview={!!preview}
+        canUndo={canEdit && !edit.draft && !!edit.undo.length} canRedo={canEdit && !edit.draft && !!edit.redo.length}
+        onUndo={() => setEdit(historyStep(edit, "undo"))} onRedo={() => setEdit(historyStep(edit, "redo"))}
+        onClose={close} onSave={save} versionsOpen={versionsOpen}
+        onVersions={() => {
+          if (!complete()) return;
+          setVersions(null);
+          setVersionsOpen(!versionsOpen);
+        }}
+        thumbnails={thumbnails} onThumbnails={() => setThumbnails(!thumbnails)} scale={scale} onZoom={setZoom}
+        prefs={prefs} onStyle={setStyle} tool={tool} onTool={selectTool}
+        mode={edit.draft?.value.kind ?? (selected && isNote(selected) ? "select" : selected?.kind) ?? tool} />
+    </div>
+    {preview && <div className="pp-previous">
+      Vorschau vom {formatVersion(preview.version)}
+      <button type="button" disabled={busy} onClick={() => setPreview(null)}>Zur aktuellen Datei</button>
+      <button type="button" disabled={busy || dirty || !count} onClick={restore}><RotateCcw />Wiederherstellen</button>
+      {dirty && <span>Vor der Wiederherstellung bitte Änderungen am Original sichern oder verwerfen.</span>}
+    </div>}
+    <div className="pp-body" onMouseUp={highlight}>
+      {source ? <Overlay.Provider value={renderOverlay}><Pages data={preview?.file.data ?? source.data} showThumbnails={thumbnails}
+        zoom={zoom} hand={tool === "hand"} navigationRef={navigation}
+        onZoom={setZoom} onScale={setScale} onPage={setPage} onCount={setCount}
+        onError={setError} renderOverlay={renderPage} /></Overlay.Provider>
+        : error ? <button type="button" className="pp-retry" onClick={() => { setError(""); setReload(reload + 1); }}>Erneut laden</button>
+        : <div className="pp-loading" role="status"><LoaderCircle className="pp-spin" />PDF wird geladen …</div>}
+      {count > 0 && <div className="pp-pager">
+        <button type="button" aria-label="Vorherige Seite" disabled={page <= 1} onClick={() => navigation.current?.goTo(page - 1)}><ChevronUp /></button>
+        <input key={page} aria-label="Seite" defaultValue={page} inputMode="numeric"
+          onFocus={e => e.currentTarget.select()}
+          onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }}
+          onBlur={e => {
+            const n = Number(e.currentTarget.value);
+            e.currentTarget.value = String(page);
+            if (Number.isInteger(n) && n > 0 && n <= count) navigation.current?.goTo(n);
+          }} /> von {count}
+        <button type="button" aria-label="Nächste Seite" disabled={page >= count} onClick={() => navigation.current?.goTo(page + 1)}><ChevronDown /></button>
+      </div>}
+      {versionsOpen && <aside className="pp-history" aria-label="Versionsverlauf">
+        <div><History /><strong>Versionsverlauf</strong>
+          <button type="button" aria-label="Verlauf schließen" onClick={() => setVersionsOpen(false)}><X /></button>
+        </div>
+        {!versions && <p>Versionen werden geladen …</p>}
+        {versions?.length === 0 && <p>Keine Versionen verfügbar.</p>}
+        {versions?.map(v => <button key={v.id} type="button" disabled={busy} onClick={() => void showVersion(v)}>
+          <span>{formatVersion(v)}<small>{v.author}</small></span>{v.current ? "Aktuell" : "Ansehen"}
+        </button>)}
+      </aside>}
+      {(error || notice || busy) && <div role={error ? "alert" : "status"} className={"pp-notice" + (error ? " pp-error" : "")}>
+        {busy ? <><LoaderCircle className="pp-spin" />Bitte warten …</> : error || notice}
+        {!busy && <button type="button" aria-label="Hinweis schließen" onClick={() => { setError(""); setNotice(""); }}><X /></button>}
+      </div>}
+    </div>
+  </dialog>;
+}

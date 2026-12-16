@@ -1,0 +1,256 @@
+html:has(.project-pdf-viewer[open]) { overflow: hidden; }
+
+.project-pdf-viewer {
+  --pp-navy: #10283f;
+  --pp-ink: #193553;
+  --pp-border: #cfdae6;
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100dvh;
+  margin: 0;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  color: var(--pp-ink);
+  background: #e2e7ed;
+  font-size: 13px;
+  line-height: 1.35;
+}
+.project-pdf-viewer[open] { display: flex; flex-direction: column; }
+.pp-bars { position: relative; z-index: 5; }
+.pp-title, .pp-tools, .pp-previous, .pp-options, .pp-save, .pp-pager, .pp-grip, .pp-history > div,
+.pp-notice, .pp-loading {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12px;
+}
+.pp-title, .pp-tools, .pp-previous {
+  min-height: 46px;
+  padding: 6px 12px;
+  background: white;
+  border-bottom: 1px solid var(--pp-border);
+  user-select: none;
+}
+.pp-title {
+  color: white;
+  background: var(--pp-navy);
+  min-height: 50px;
+  border: 0;
+  gap: 5px;
+}
+.pp-title strong {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.pp-title > .pp-file { color: #ff887f; margin-right: 4px; }
+.pp-edited { margin-left: 4px; color: #c1d9ed; font-size: 11px; }
+.pp-spacer { flex: 1; }
+.pp-title i, .pp-tools i { background: var(--pp-border); flex: 0 0 1px; height: 20px; margin: 0 6px; }
+.pp-title i { opacity: .25; }
+.pp-bars svg, .pp-body svg.lucide, .pp-previous svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  stroke-width: 1.8;
+}
+.project-pdf-viewer :is(.pp-bars, .pp-pager, .pp-grip, .pp-history, .pp-previous, .pp-notice) button, .pp-retry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 6px;
+  height: 32px;
+  font-family: inherit;
+  font-weight: 650;
+  font-size: 12px;
+  border-radius: 3px;
+  border: 1px solid transparent;
+  white-space: nowrap;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+.project-pdf-viewer button:disabled { opacity: .45; cursor: default; }
+.project-pdf-viewer :is(.pp-bars,.pp-pager,.pp-grip,.pp-history,.pp-previous,.pp-notice) button:enabled:hover {
+  background: #617f9d24;
+}
+.project-pdf-viewer :is(.pp-title,.pp-pager,.pp-grip,.pp-notice) button:enabled:hover { background: #ffffff24; }
+.project-pdf-viewer button:focus-visible { outline: 2px solid #61a8fc; outline-offset: -2px; }
+.project-pdf-viewer .pp-tools :is(button.pp-active, button[aria-pressed=true], button[aria-expanded=true]) {
+  color: #135ba6;
+  background: #e6f0ff;
+  border-color: #9dc1f2;
+}
+.project-pdf-viewer .pp-title button[aria-pressed=true] { background: #ffffff26; }
+.pp-save { gap: 0; background: #2562a1; border-radius: 3px; margin: 0 5px; }
+.project-pdf-viewer .pp-save > button { padding: 0 12px; }
+.project-pdf-viewer .pp-save-menu > button { padding: 0 5px; border-left: 1px solid #ffffff3d; border-radius: 0; }
+.pp-popup { position: relative; display: flex; }
+.pp-menu, .pp-history {
+  display: grid;
+  position: absolute;
+  top: calc(100% + 6px);
+  z-index: 5;
+  background: white;
+  padding: 5px;
+  border: 1px solid var(--pp-border);
+  border-radius: 5px;
+  box-shadow: 0 6px 22px #122e4833;
+  color: var(--pp-ink);
+  max-height: calc(100dvh - 120px);
+  overflow: auto;
+}
+.pp-left { left: 0; }
+.pp-right { right: 0; }
+.project-pdf-viewer .pp-menu button {
+  justify-content: flex-start;
+  text-align: left;
+  padding: 6px 10px;
+  height: auto;
+  gap: 10px;
+  min-height: 32px;
+}
+.project-pdf-viewer .pp-menu button:enabled:hover { background: #eef4fa; }
+.project-pdf-viewer .pp-save .pp-menu button { padding: 11px; }
+.pp-menu small, .pp-history small { display: block; font-size: 11px; font-weight: 500; color: #63788d; margin-top: 3px; }
+.pp-tools { flex-wrap: wrap; }
+.pp-options { gap: 1px; }
+.pp-options select {
+  font-size: 12px;
+  padding: 3px;
+  margin: 0 4px;
+  color: inherit;
+  background: white;
+  width: auto;
+  height: 29px;
+  border: 1px solid #c7d4e2;
+  border-radius: 3px;
+}
+.project-pdf-viewer .pp-options > button:has(.pp-dot), .project-pdf-viewer .pp-palette button {
+  border-radius: 50%;
+  border: 0;
+  width: 25px;
+  height: 25px;
+  padding: 4px;
+  background: none;
+}
+.pp-dot {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border: 1px solid #0001;
+  border-radius: 50%;
+}
+.project-pdf-viewer .pp-dot:has(svg), .pp-picker .pp-dot { border-color: #23395a40; }
+.project-pdf-viewer .pp-options button[aria-pressed=true] > .pp-dot {
+  outline: 2px solid #193553;
+  outline-offset: 2px;
+}
+.pp-palette { display: grid; grid-template-columns: repeat(6, 25px); gap: 5px; padding: 6px; }
+.pp-body { flex: 1; min-height: 0; display: flex; position: relative; overflow: hidden; }
+.pp-loading, .pp-retry { margin: auto; gap: 10px; }
+.pp-pager, .pp-notice, .pp-grip {
+  position: absolute;
+  background: #112941f2;
+  color: white;
+  border-radius: 6px;
+  box-shadow: 0 2px 6px #19395730;
+}
+.pp-pager { right: 20px; bottom: 18px; z-index: 2; }
+.pp-pager input {
+  width: 34px;
+  height: 22px;
+  margin: 0 2px 0 0;
+  padding: 1px;
+  border: 0;
+  background: #ffffff24;
+  color: white;
+  border-radius: 2px;
+  text-align: center;
+  font-size: 12px;
+}
+.pp-previous { gap: 10px; justify-content: center; background: #eef5ff; flex-wrap: wrap; }
+.project-pdf-viewer .pp-previous button, .pp-retry { border-color: #b7c8dc; background: white; }
+.pp-history { right: 10px; top: 8px; width: 310px; max-height: calc(100% - 24px); z-index: 3; }
+.pp-history > div { gap: 8px; border-bottom: 1px solid var(--pp-border); padding: 2px 6px 6px; }
+.pp-history > div > button { margin-left: auto; }
+.project-pdf-viewer .pp-history > button { height: auto; text-align: left; padding: 10px; justify-content: space-between; }
+.pp-notice { z-index: 4; left: 50%; transform: translateX(-50%); top: 14px; padding: 4px 8px 4px 14px; gap: 10px; min-height: 36px; overflow-wrap: anywhere; }
+.pp-error { background: #8d2935; }
+.pp-spin { animation: pp-spin 1s linear infinite; }
+@keyframes pp-spin { to { transform: rotate(360deg); } }
+
+.pp-annotations {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  user-select: none;
+  touch-action: none;
+}
+.pp-annotations > svg { display: block; position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; }
+.pp-marks { mix-blend-mode: multiply; }
+.pp-annotations[data-mode=erase] .pp-artwork { pointer-events: none; }
+.pp-annotations[data-mode=erase] .pp-artwork g[data-annotation] { pointer-events: visiblePainted; }
+.pp-annotations:not([data-mode=select],[data-mode=hand],[data-mode=highlight]) {
+  pointer-events: auto;
+  cursor: crosshair;
+}
+.pp-annotations[data-mode=text] { cursor: text; }
+.pp-annotations[data-mode=select] g[data-annotation] { pointer-events: visiblePainted; cursor: move; }
+.pp-annotations[data-mode=erase] g[data-annotation] { cursor: pointer; }
+.pp-annotations .pp-text-input {
+  position: absolute;
+  z-index: 3;
+  transform-origin: top left;
+  pointer-events: auto;
+  box-sizing: border-box;
+  user-select: text;
+  resize: none;
+  overflow: auto;
+  margin: 0;
+  min-width: 0;
+  min-height: 0;
+  max-width: none;
+  padding: 4px;
+  border: 0;
+  border-radius: 0;
+  outline: 1px dashed #0964b8;
+  box-shadow: none;
+  background: transparent;
+  letter-spacing: normal;
+}
+.pp-grip, .pp-handle { z-index: 4; pointer-events: auto; }
+.project-pdf-viewer .pp-grip button { height: 30px; width: 32px; }
+.project-pdf-viewer .pp-grip .pp-move { cursor: grab; }
+.pp-grip .pp-move:active { cursor: grabbing; }
+.pp-handle {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  background: #0e68ba;
+  padding: 0;
+  border: 2px solid white;
+  border-radius: 2px;
+  transform: translate(-50%, -50%);
+  cursor: nwse-resize;
+  box-shadow: 0 0 0 1px #0e68ba;
+}
+.pp-tip { border-radius: 50%; cursor: move; }
+@media (max-width: 1120px) {
+  .pp-options .pp-caption { display: none; }
+  .pp-tools { gap: 1px; padding-inline: 8px; }
+  .pp-tools i { margin: 0 4px; }
+}
+@media (max-width: 980px) {
+  .pp-tools .pp-caption { display: none; }
+}

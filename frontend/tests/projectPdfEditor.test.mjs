@@ -1,0 +1,395 @@
+import assert from "node:assert/strict";
+import { after, test } from "node:test";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { build } from "esbuild";
+
+const frontendRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+let bundleNumber = 0;
+
+async function importBundle(relativeEntry, plugins = []) {
+  const result = await build({
+    entryPoints: [resolve(frontendRoot, relativeEntry)],
+    bundle: true,
+    format: "esm",
+    platform: "node",
+    target: "es2022",
+    write: false,
+    plugins,
+  });
+  const source = result.outputFiles[0].text;
+  const url = `data:text/javascript;base64,${Buffer.from(source).toString("base64")}#${bundleNumber++}`;
+  return import(url);
+}
+
+const apiMockPlugin = {
+  name: "project-pdf-api-mock",
+  setup(esbuild) {
+    esbuild.onResolve({ filter: /^\.\.\/\.\.\/lib\/api$/ }, () => ({
+      path: "project-pdf-api-mock",
+      namespace: "project-pdf-test",
+    }));
+    esbuild.onLoad({ filter: /.*/, namespace: "project-pdf-test" }, () => ({
+      contents: `
+        export class ApiError extends Error {
+          constructor(status, detail) {
+            super(typeof detail === "string" ? detail : JSON.stringify(detail));
+            this.name = "ApiError";
+            this.status = status;
+            this.detail = detail;
+          }
+        }
+        export const authenticatedFetch = (...args) => globalThis.__projectPdfAuthenticatedFetch(...args);
+      `,
+      loader: "js",
+    }));
+  },
+};
+
+const previousDocument = globalThis.document;
+const previousNodeFilter = globalThis.NodeFilter;
+globalThis.document = {
+  createElement(name) {
+    assert.equal(name, "canvas");
+    return {
+      getContext(kind) {
+        assert.equal(kind, "2d");
+        return {
+          font: "",
+          measureText: (text) => ({ width: text.length * 5 }),
+        };
+      },
+    };
+  },
+};
+globalThis.NodeFilter = { SHOW_TEXT: 4 };
+
+after(() => {
+  if (previousDocument === undefined) delete globalThis.document;
+  else globalThis.document = previousDocument;
+  if (previousNodeFilter === undefined) delete globalThis.NodeFilter;
+  else globalThis.NodeFilter = previousNodeFilter;
+  delete globalThis.__projectPdfAuthenticatedFetch;
+});
+
+const annotations = await importBundle("src/components/projectPdf/annotations.ts");
+const editorModule = await importBundle("src/components/projectPdf/editor.ts");
+const apiModule = await importBundle("src/components/projectPdf/projectPdfApi.ts", [apiMockPlugin]);
+
+function note(overrides = {}) {
+  return {
+    kind: "text",
+    page: 1,
+    color: "#123456",
+    background: null,
+    fontSize: 12,
+    bold: false,
+    italic: false,
+    underline: false,
+    box: { x: 10, y: 20, width: 80, height: 28 },
+    text: "Notiz",
+    ...overrides,
+  };
+}
+
+function binaryResponse(bytes) {
+  return {
+    ok: true,
+    status: 200,
+    async arrayBuffer() {
+      return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    },
+  };
+}
+
+function jsonResponse(value, { ok = true, status = 200 } = {}) {
+  return {
+    ok,
+    status,
+    async json() {
+      return value;
+    },
+  };
+}
+
+function encodedSource(meta, body = [37, 80, 68, 70, 45, 49, 46, 55]) {
+  const prefix = new TextEncoder().encode(`${JSON.stringify(meta)}\n`);
+  return new Uint8Array([...prefix, ...body]);
+}
+
+test("annotation preferences preserve unrelated tool choices", () => {
+  const previous = { ...annotations.defaults, color: "#old", marker: "#marker", strokeWidth: 3 };
+  const highlight = { kind: "highlight", page: 1, color: "#yellow", rects: [] };
+  const line = { kind: "line", page: 1, color: "#blue", strokeWidth: 7, points: [] };
+  const text = note({ color: "#ink", background: "#paper", fontSize: 18, bold: true });
+
+  assert.deepEqual(annotations.preferencesFor(undefined, previous), previous);
+  assert.deepEqual(annotations.preferencesFor(highlight, previous), { ...previous, marker: "#yellow" });
+  assert.deepEqual(annotations.preferencesFor(line, previous), {
+    ...previous,
+    color: "#blue",
+    strokeWidth: 7,
+  });
+  assert.deepEqual(annotations.preferencesFor(text, previous), {
+    ...previous,
+    color: "#ink",
+    background: "#paper",
+    fontSize: 18,
+    bold: true,
+    italic: false,
+    underline: false,
+  });
+});
+
+test("annotation bounds and moves stay inside the rotated page coordinate system", () => {
+  const shape = {
+    kind: "rectangle",
+    page: 2,
+    color: "#111",
+    strokeWidth: 2,
+    points: [{ x: 10, y: 15 }, { x: 40, y: 55 }],
+  };
+  assert.deepEqual(annotations.bounds(shape.points), { x: 10, y: 15, width: 30, height: 40 });
+  assert.deepEqual(annotations.enclosingBox(shape), { x: 10, y: 15, width: 30, height: 40 });
+  assert.deepEqual(annotations.move(shape, 100, -100, 80, 90).points, [
+    { x: 50, y: 0 },
+    { x: 80, y: 40 },
+  ]);
+
+  const callout = note({
+    kind: "callout",
+    tip: { x: 5, y: 6 },
+    box: { x: 10, y: 20, width: 30, height: 20 },
+  });
+  const moved = annotations.move(callout, -50, 80, 100, 70);
+  assert.deepEqual(moved.box, { x: 0, y: 50, width: 30, height: 20 });
+  assert.deepEqual(moved.tip, { x: 5, y: 6 }, "moving the text must retain the callout reference point");
+});
+
+test("text wrapping, note placement and vector paths are deterministic", () => {
+  assert.equal(annotations.wrapText("alpha beta\ngamma", 31, (text) => text.length * 5), "alpha\nbeta\ngamma");
+  assert.equal(annotations.wrapText("alpha beta", 27, (text) => text.length * 5), "alpha\nbeta");
+  assert.equal(annotations.noteFont(note({ italic: true, bold: true, fontSize: 18 })), "italic bold 18px Arial, sans-serif");
+
+  const callout = annotations.newNote(
+    "callout",
+    3,
+    { x: 190, y: 100 },
+    { x: 190, y: 100 },
+    200,
+    160,
+    annotations.defaults,
+  );
+  assert.equal(callout.page, 3);
+  assert.deepEqual(callout.tip, { x: 190, y: 100 });
+  assert.ok(callout.box.x >= 0 && callout.box.x + callout.box.width <= 200);
+  assert.ok(callout.box.y >= 0 && callout.box.y + callout.box.height <= 160);
+  assert.equal(annotations.calloutPath(callout.box, { x: callout.box.x + 1, y: callout.box.y + 1 }), "");
+  assert.match(annotations.arrowPath({ x: 0, y: 0 }, { x: 20, y: 0 }, 2), /^M0 0 L20 0 M/);
+});
+
+test("selected PDF text becomes clipped page-space highlight rectangles", () => {
+  const textNode = { textContent: "hello" };
+  const selectionRange = {
+    commonAncestorContainer: textNode,
+    startContainer: textNode,
+    startOffset: 1,
+    endContainer: textNode,
+    endOffset: 4,
+    intersectsNode: () => true,
+  };
+  let cleared = false;
+  const selection = {
+    isCollapsed: false,
+    rangeCount: 1,
+    getRangeAt: () => selectionRange,
+    removeAllRanges: () => { cleared = true; },
+  };
+  const surface = {
+    dataset: { scale: "2" },
+    getBoundingClientRect: () => ({ left: 10, top: 20, width: 100, height: 100 }),
+  };
+  const page = {
+    dataset: { pdfPage: "4" },
+    querySelector: (selector) => selector === ".pp-annotations" ? surface : null,
+  };
+  const layer = { closest: () => page };
+  const viewer = {
+    ownerDocument: { getSelection: () => selection },
+    contains: () => true,
+    querySelectorAll: () => [layer],
+  };
+
+  const originalWalker = globalThis.document.createTreeWalker;
+  const originalRange = globalThis.document.createRange;
+  globalThis.document.createTreeWalker = () => {
+    let returned = false;
+    return { nextNode: () => returned ? null : (returned = true, textNode) };
+  };
+  globalThis.document.createRange = () => {
+    let start = 0;
+    let end = textNode.textContent.length;
+    return {
+      selectNodeContents() {},
+      setStart(_node, value) { start = value; },
+      setEnd(_node, value) { end = value; },
+      toString: () => textNode.textContent.slice(start, end),
+      getClientRects: () => [{ left: 12, top: 24, right: 52, bottom: 44 }],
+    };
+  };
+  try {
+    assert.deepEqual(annotations.selectedTextMarks(viewer, "#ff0"), [{
+      kind: "highlight",
+      color: "#ff0",
+      page: 4,
+      rects: [{ x: 1, y: 2, width: 20, height: 10 }],
+    }]);
+    assert.equal(cleared, true);
+  } finally {
+    globalThis.document.createTreeWalker = originalWalker;
+    globalThis.document.createRange = originalRange;
+  }
+});
+
+test("editor history is bounded, reversible and blocked while text is being edited", () => {
+  const first = note({ text: "first" });
+  const second = note({ text: "second", box: { x: 10, y: 60, width: 80, height: 28 } });
+  let state = editorModule.editor([first]);
+  state = editorModule.record(state, [first, second], 1);
+  assert.deepEqual(state.items, [first, second]);
+  assert.deepEqual(state.undo, [[first]]);
+  assert.deepEqual(state.redo, []);
+
+  const undone = editorModule.historyStep(state, "undo");
+  assert.deepEqual(undone.items, [first]);
+  assert.deepEqual(undone.redo, [[first, second]]);
+  assert.deepEqual(editorModule.historyStep(undone, "redo").items, [first, second]);
+
+  const editing = { ...state, draft: { index: 1, value: second, width: 200, height: 200 } };
+  assert.strictEqual(editorModule.historyStep(editing, "undo"), editing);
+
+  let longHistory = editorModule.editor([]);
+  for (let index = 0; index < 70; index += 1) {
+    longHistory = editorModule.record(longHistory, [note({ text: String(index) })]);
+  }
+  assert.equal(longHistory.undo.length, 60);
+});
+
+test("draft completion adds, edits and rejects overflowing notes without corrupting history", () => {
+  const original = note({ text: "original", box: { x: 10, y: 20, width: 80, height: 40 } });
+  const createdDraft = note({ text: "alpha beta", box: { x: 10, y: 20, width: 40, height: 40 } });
+  const created = editorModule.finishDraft({
+    ...editorModule.editor([]),
+    draft: { index: -1, value: createdDraft, width: 200, height: 200 },
+  });
+  assert.equal(created.items[0].text, "alpha\nbeta");
+  assert.equal(created.undo.length, 1);
+
+  const unchanged = editorModule.finishDraft({
+    ...editorModule.editor([original]),
+    selected: 0,
+    draft: { index: 0, value: original, width: 200, height: 200 },
+  });
+  assert.deepEqual(unchanged.items, [original]);
+  assert.equal(unchanged.undo.length, 0);
+  assert.equal(unchanged.selected, -1);
+
+  const changed = editorModule.finishDraft({
+    ...editorModule.editor([original]),
+    draft: { index: 0, value: { ...original, text: "changed" }, width: 200, height: 200 },
+  });
+  assert.equal(changed.items[0].text, "changed");
+  assert.deepEqual(changed.undo, [[original]]);
+
+  assert.throws(
+    () => editorModule.finishDraft({
+      ...editorModule.editor([]),
+      draft: { index: -1, value: note({ box: { x: 0, y: 0, width: 40, height: 220 } }), width: 200, height: 200 },
+    }),
+    /Text passt nicht auf die Seite/,
+  );
+});
+
+test("PDF source decoding retains binary bytes and rejects incomplete metadata", () => {
+  const annotation = { kind: "highlight", page: 1, color: "#ff0", rects: [] };
+  const bytes = encodedSource({ etag: "etag-7", annotations: [annotation] }, [1, 2, 3, 4]);
+  const decoded = apiModule.decodeSource(bytes);
+  assert.equal(decoded.etag, "etag-7");
+  assert.deepEqual(decoded.annotations, [annotation]);
+  assert.deepEqual([...decoded.data], [1, 2, 3, 4]);
+  assert.strictEqual(decoded.data.buffer, bytes.buffer, "the binary PDF body should remain a zero-copy view");
+
+  assert.throws(() => apiModule.decodeSource(new TextEncoder().encode("{}\n")), /unvollständig/);
+  assert.throws(() => apiModule.decodeSource(encodedSource({ etag: 12, annotations: [] })), /nicht bestimmt/);
+  assert.throws(() => apiModule.decodeSource(encodedSource({ etag: "ok", annotations: null })), /nicht bestimmt/);
+});
+
+test("project PDF API encodes paths and sends the exact read/save/version/restore contracts", async () => {
+  const calls = [];
+  const queue = [
+    binaryResponse(encodedSource({ etag: "read-etag", annotations: [] }, [9, 8, 7])),
+    jsonResponse({ etag: "saved-etag", item: { id: "item" } }),
+    jsonResponse([{ id: "v1", modified: null, author: null, current: true }]),
+    jsonResponse({ etag: "restored-etag", item: { id: "item" } }),
+  ];
+  globalThis.__projectPdfAuthenticatedFetch = async (path, options) => {
+    calls.push({ path, options });
+    return queue.shift();
+  };
+
+  const client = apiModule.projectPdfApi(42, "3. LV/A&B", "item ?#");
+  const controller = new AbortController();
+  const source = await client.read(controller.signal, "v/1 ?");
+  assert.deepEqual([...source.data], [9, 8, 7]);
+
+  const annotation = { kind: "highlight", page: 1, color: "#ff0", rects: [] };
+  assert.equal((await client.save("etag-old", [annotation], true)).etag, "saved-etag");
+  assert.equal((await client.versions(controller.signal))[0].id, "v1");
+  assert.equal((await client.restore("etag-new", "v/1 ?")).etag, "restored-etag");
+
+  const base = "/sites/42/documents/folders/3.%20LV%2FA%26B/items/item%20%3F%23/pdf";
+  assert.equal(calls[0].path, `${base}/versions/v%2F1%20%3F`);
+  assert.deepEqual(calls[0].options, {
+    method: "GET",
+    signal: controller.signal,
+    cache: "no-store",
+  });
+  assert.equal(calls[1].path, base);
+  assert.equal(calls[1].options.method, "PUT");
+  assert.deepEqual(JSON.parse(calls[1].options.body), {
+    etag: "etag-old",
+    annotations: [annotation],
+    flatten: true,
+  });
+  assert.equal(calls[1].options.headers["Content-Type"], "application/json");
+  assert.equal(calls[2].path, `${base}/versions`);
+  assert.equal(calls[2].options.signal, controller.signal);
+  assert.equal(calls[3].path, `${base}/versions/v%2F1%20%3F/restore`);
+  assert.deepEqual(JSON.parse(calls[3].options.body), { etag: "etag-new" });
+});
+
+test("project PDF API exposes server details and a stable fallback for non-JSON failures", async () => {
+  const responses = [
+    jsonResponse({ detail: "Versionskonflikt" }, { ok: false, status: 409 }),
+    {
+      ok: false,
+      status: 502,
+      async json() { throw new Error("not json"); },
+    },
+  ];
+  globalThis.__projectPdfAuthenticatedFetch = async () => responses.shift();
+  const client = apiModule.projectPdfApi(1, "folder", "item");
+
+  await assert.rejects(client.save("old", [], false), (error) => {
+    assert.equal(error.name, "ApiError");
+    assert.equal(error.status, 409);
+    assert.equal(error.detail, "Versionskonflikt");
+    return true;
+  });
+  await assert.rejects(client.restore("old", "v1"), (error) => {
+    assert.equal(error.status, 502);
+    assert.equal(error.detail, "Die PDF-Anfrage ist fehlgeschlagen.");
+    return true;
+  });
+});
