@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -90,6 +90,13 @@ class ProjectPdfUpdate(BaseModel):
     etag: str = Field(min_length=1, max_length=512)
     annotations: list[dict[str, Any]]
     flatten: bool = False
+
+
+class ProjectPdfAppendUpdate(ProjectPdfUpdate):
+    flatten: bool = Field(strict=True)
+    page_counts: list[Annotated[int, Field(strict=True, ge=1)]] = Field(min_length=2)
+
+    model_config = {"extra": "forbid"}
 
 
 class ProjectPdfRestore(BaseModel):

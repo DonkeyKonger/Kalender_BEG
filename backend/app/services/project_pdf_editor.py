@@ -115,10 +115,7 @@ def render_pdf(data: bytes, annotations: list[dict], flatten: bool) -> bytes:
     """Render current annotations either as editable stamps or fixed content."""
 
     content = _pdf_bytes(data)
-    if not isinstance(flatten, bool):
-        raise _invalid("Die Angabe für die feste PDF-Kopie ist ungültig.")
-    if not isinstance(annotations, list):
-        raise _invalid("Die PDF-Anmerkungen müssen als Liste übergeben werden.")
+    _validate_render_arguments(annotations, flatten)
 
     # Clearing an already clean, editable document is a true no-op.  This also
     # avoids touching a signed/encrypted document when no change was requested.
@@ -134,29 +131,141 @@ def render_pdf(data: bytes, annotations: list[dict], flatten: bool) -> bytes:
     if _is_signed(reader):
         raise _conflict("Signierte PDF-Dateien dürfen nicht verändert werden.")
 
-    minimum_version = (1, 6) if any(_has_user_unit(page) for page in reader.pages) else (1, 4)
-    writer = _clone_writer(reader, minimum_version=minimum_version)
+    writer = _clone_writer([reader], for_rendering=True)
     _remove_beg_annotations(writer)
+    geometries = [_page_geometry(page) for page in writer.pages]
+    _render_current_annotations(writer, normalized, flatten, geometries)
+    return _write_output(writer, "Die PDF-Datei konnte nicht gespeichert werden.")
+
+
+def render_pdf_with_attachments(
+    data: bytes,
+    annotations: list[dict],
+    flatten: bool,
+    attachments: list[bytes],
+    page_counts: list[int],
+) -> bytes:
+    """Append PDFs and render editor annotations over the continuous page range.
+
+    BEG annotations already present in an attachment are deliberately converted
+    to page content before the current editor annotations are added.  They stay
+    visible, but can no longer be mistaken for annotations owned by the newly
+    combined document on a later save.
+    """
+
+    content = _pdf_bytes(data)
+    _validate_render_arguments(annotations, flatten)
+    counts = _validate_attachment_arguments(attachments, page_counts)
+
+    readers: list[PdfReader] = [_open_reader(content)]
+    for index, attachment in enumerate(attachments, start=1):
+        try:
+            attachment_content = _pdf_bytes(attachment)
+            readers.append(_open_reader(attachment_content))
+        except HTTPException as error:
+            if error.status_code == 422:
+                raise _invalid(f"PDF-Anhang {index} ist ungültig oder beschädigt.") from error
+            raise
+
+    stored_annotations: list[list[_StoredAnnotation]] = []
+    actual_counts: list[int] = []
+    for index, reader in enumerate(readers):
+        label = "Die PDF-Datei" if index == 0 else f"PDF-Anhang {index}"
+        if reader.is_encrypted:
+            raise _conflict(f"{label} ist verschlüsselt und kann nicht zusammengeführt werden.")
+        page_count = len(reader.pages)
+        if page_count <= 0:
+            raise _invalid(f"{label} enthält keine Seiten.")
+        actual_counts.append(page_count)
+        stored_annotations.append(_find_beg_annotations(reader))
+        if _is_signed(reader):
+            raise _conflict(f"{label} ist signiert und darf nicht zusammengeführt werden.")
+
+    for index, (reported, actual) in enumerate(zip(counts, actual_counts, strict=True)):
+        if reported != actual:
+            label = "Ausgangs-PDF" if index == 0 else f"PDF-Anhang {index}"
+            raise _conflict(
+                f"Die gemeldete Seitenzahl für {label} stimmt nicht mit der PDF-Datei überein."
+            )
+
+    total_pages = sum(actual_counts)
+    normalized = _normalize_annotations_for_page_count(annotations, total_pages)
+    writer = _clone_writer(readers, for_rendering=True)
+    _remove_beg_annotations(writer)
+
+    frozen: list[dict] = []
+    used_form_names = _top_level_form_names(writer)
+    for attachment_number, (reader, source_annotations, expected_pages) in enumerate(
+        zip(readers[1:], stored_annotations[1:], actual_counts[1:], strict=True),
+        start=1,
+    ):
+        _isolate_attachment_form(reader, attachment_number, used_form_names)
+        start = len(writer.pages)
+        try:
+            # Catalog actions are not imported. Named destinations and page
+            # annotations still go through pypdf's safe page remapping.
+            writer.append(reader, import_outline=False)
+        except Exception as error:
+            raise _invalid("Ein PDF-Anhang konnte nicht zusammengeführt werden.") from error
+        if len(writer.pages) - start != expected_pages:
+            raise _invalid("Ein PDF-Anhang konnte nicht vollständig zusammengeführt werden.")
+        appended_pages = list(writer.pages[start : start + expected_pages])
+        _remove_beg_annotations_from_pages(appended_pages)
+        for stored in source_annotations:
+            annotation = dict(stored.annotation)
+            annotation["page"] = start + stored.page_index + 1
+            frozen.append(annotation)
+
+    geometries = [_page_geometry(page) for page in writer.pages]
+    if frozen:
+        _flatten_annotations(writer, frozen, geometries)
+    _render_current_annotations(writer, normalized, flatten, geometries)
+    return _write_output(writer, "Die PDF-Dateien konnten nicht gespeichert werden.")
+
+
+def _validate_render_arguments(annotations: Any, flatten: Any) -> None:
+    if not isinstance(flatten, bool):
+        raise _invalid("Die Angabe für die feste PDF-Kopie ist ungültig.")
+    if not isinstance(annotations, list):
+        raise _invalid("Die PDF-Anmerkungen müssen als Liste übergeben werden.")
+
+
+def _validate_attachment_arguments(attachments: Any, page_counts: Any) -> list[int]:
+    if not isinstance(attachments, list) or any(not isinstance(item, bytes) for item in attachments):
+        raise _invalid("Die PDF-Anhänge müssen als Liste von PDF-Dateien übergeben werden.")
+    if not isinstance(page_counts, list) or len(page_counts) != len(attachments) + 1:
+        raise _invalid("Die Seitenzuordnung der PDF-Anhänge ist unvollständig.")
+    if any(isinstance(value, bool) or not isinstance(value, int) or value <= 0 for value in page_counts):
+        raise _invalid("Die Seitenzuordnung der PDF-Anhänge ist ungültig.")
+    return page_counts
+
+
+def _render_current_annotations(
+    writer: PdfWriter,
+    annotations: list[dict],
+    flatten: bool,
+    geometries: list[_PageGeometry],
+) -> None:
     if flatten:
         _ensure_flattening_is_safe(writer)
-    geometries = [_page_geometry(page) for page in writer.pages]
-    if flatten:
-        _flatten_annotations(writer, normalized, geometries)
+        _flatten_annotations(writer, annotations, geometries)
     else:
-        _add_editable_annotations(writer, normalized, geometries)
+        _add_editable_annotations(writer, annotations, geometries)
 
-    # Avoid carrying unreachable appearance streams or old annotation payloads
-    # from a previous revision into a fixed copy.
-    if hasattr(writer, "compress_identical_objects"):
-        writer.compress_identical_objects(
-            remove_duplicates=True,
-            remove_unreferenced=True,
-        )
-    output = BytesIO()
+
+def _write_output(writer: PdfWriter, error_message: str) -> bytes:
     try:
+        # Avoid carrying unreachable appearance streams or old annotation payloads
+        # from a previous revision into the saved document.
+        if hasattr(writer, "compress_identical_objects"):
+            writer.compress_identical_objects(
+                remove_duplicates=True,
+                remove_unreferenced=True,
+            )
+        output = BytesIO()
         writer.write(output)
-    except Exception as error:  # pragma: no cover - pypdf exposes many parser-specific errors
-        raise _invalid("Die PDF-Datei konnte nicht gespeichert werden.") from error
+    except Exception as error:  # pragma: no cover - pypdf exposes many writer-specific errors
+        raise _invalid(error_message) from error
     return output.getvalue()
 
 
@@ -192,41 +301,88 @@ def _open_reader(data: bytes) -> PdfReader:
 
 def _write_clone(reader: PdfReader, *, remove_beg: bool = False) -> bytes:
     try:
-        writer = _clone_writer(reader)
+        writer = _clone_writer([reader], for_rendering=False)
         if remove_beg:
             _remove_beg_annotations(writer)
-        if hasattr(writer, "compress_identical_objects"):
-            writer.compress_identical_objects(
-                remove_duplicates=True,
-                remove_unreferenced=True,
-            )
-        output = BytesIO()
-        writer.write(output)
-        return output.getvalue()
     except Exception as error:
         raise _invalid("Die PDF-Datei konnte nicht verarbeitet werden.") from error
+    return _write_output(writer, "Die PDF-Datei konnte nicht verarbeitet werden.")
 
 
-def _clone_writer(
-    reader: PdfReader,
-    *,
-    minimum_version: tuple[int, int] | None = None,
-) -> PdfWriter:
-    writer = PdfWriter(clone_from=reader)
-    source_version = _pdf_version(str(reader.pdf_header))
-    effective_version = source_version
+def _clone_writer(readers: list[PdfReader], *, for_rendering: bool) -> PdfWriter:
+    # Clone only the base catalog. Appended pages can require a newer PDF version.
+    writer = PdfWriter(clone_from=readers[0])
+    version = max(_reader_pdf_version(reader) for reader in readers)
+    if for_rendering:
+        user_units = any(_has_user_unit(page) for reader in readers for page in reader.pages)
+        version = max(version, (1, 6) if user_units else (1, 4))
+    writer.pdf_header = f"%PDF-{version[0]}.{version[1]}"
+    return writer
+
+
+def _reader_pdf_version(reader: PdfReader) -> tuple[int, int]:
+    version = _pdf_version(str(reader.pdf_header))
     try:
         root_version = reader.trailer["/Root"].get_object().get("/Version")
         if root_version is not None:
-            effective_version = max(effective_version, _pdf_version(str(root_version)))
+            version = max(version, _pdf_version(str(root_version)))
     except Exception:
         # A malformed catalog will fail during cloning/writing with the stable
         # German API error; version discovery itself must not mask that error.
         pass
-    if minimum_version is not None:
-        effective_version = max(effective_version, minimum_version)
-    writer.pdf_header = f"%PDF-{effective_version[0]}.{effective_version[1]}"
-    return writer
+    return version
+
+
+def _top_level_form_names(document: Any) -> set[str]:
+    root = document.root_object
+    form = root.get("/AcroForm")
+    if form is None:
+        return set()
+    form = form.get_object() if hasattr(form, "get_object") else form
+    fields = form.get("/Fields", []) if isinstance(form, DictionaryObject) else []
+    fields = fields.get_object() if hasattr(fields, "get_object") else fields
+    names: set[str] = set()
+    for reference in fields:
+        field = reference.get_object() if hasattr(reference, "get_object") else reference
+        if isinstance(field, DictionaryObject) and field.get("/T") is not None:
+            names.add(str(field.get("/T")))
+    return names
+
+
+def _isolate_attachment_form(
+    reader: PdfReader,
+    attachment_number: int,
+    used_names: set[str],
+) -> None:
+    form = reader.root_object.get("/AcroForm")
+    if form is None:
+        return
+    form = form.get_object() if hasattr(form, "get_object") else form
+    if not isinstance(form, DictionaryObject):
+        raise _invalid(f"PDF-Anhang {attachment_number} enthält ein ungültiges Formular.")
+    if form.get("/XFA") is not None:
+        raise _conflict(
+            f"PDF-Anhang {attachment_number} enthält ein XFA-Formular und kann nicht "
+            "verlustfrei zusammengeführt werden."
+        )
+    fields = form.get("/Fields")
+    fields = fields.get_object() if hasattr(fields, "get_object") else fields
+    if not fields:
+        return
+    preferred = f"BEG_Anhang_{attachment_number}"
+    name = preferred
+    suffix = 2
+    while name in used_names:
+        name = f"{preferred}_{suffix}"
+        suffix += 1
+    try:
+        if reader.add_form_topname(name) is None:
+            raise ValueError("form fields could not be grouped")
+    except Exception as error:
+        raise _invalid(
+            f"Die Formularfelder in PDF-Anhang {attachment_number} konnten nicht isoliert werden."
+        ) from error
+    used_names.add(name)
 
 
 def _pdf_version(value: str) -> tuple[int, int]:
@@ -321,7 +477,11 @@ def _constant_time_equal(left: str, right: str) -> bool:
 
 
 def _remove_beg_annotations(document: Any) -> None:
-    for page in document.pages:
+    _remove_beg_annotations_from_pages(document.pages)
+
+
+def _remove_beg_annotations_from_pages(pages: Iterable[DictionaryObject]) -> None:
+    for page in pages:
         foreign = ArrayObject()
         for reference in _page_annotation_references(page):
             annotation = reference.get_object()
@@ -346,7 +506,11 @@ def _page_annotation_references(page: DictionaryObject) -> list[Any]:
 
 
 def _normalize_annotations(values: list[dict], reader: PdfReader) -> list[dict]:
-    return [_normalize_annotation(value, len(reader.pages)) for value in values]
+    return _normalize_annotations_for_page_count(values, len(reader.pages))
+
+
+def _normalize_annotations_for_page_count(values: list[dict], page_count: int) -> list[dict]:
+    return [_normalize_annotation(value, page_count) for value in values]
 
 
 def _normalize_annotation(value: Any, page_count: int) -> dict:

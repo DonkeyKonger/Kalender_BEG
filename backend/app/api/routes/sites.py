@@ -7,6 +7,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse, Response
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import require_business_page, require_office_page, require_roles
@@ -62,6 +63,7 @@ from app.schemas.project_folder import (
     ProjectFolderFileCount,
     ProjectFolderRead,
     ProjectFolderVisibilityUpdate,
+    ProjectPdfAppendUpdate,
     ProjectPdfMutationResult,
     ProjectPdfRestore,
     ProjectPdfUpdate,
@@ -107,7 +109,7 @@ from app.services.project_folder_service import ProjectFolderService, role_can_a
 from app.services.project_folder_template import CURRENT_PROJECT_FOLDER_STRUCTURE_VERSION, standard_child_keys_by_name
 from app.services.project_photo_pdf_service import ProjectPhotoPdfService
 from app.services.project_manager_service import ProjectManagerService
-from app.services.project_pdf_editor import render_pdf, split_pdf
+from app.services.project_pdf_editor import render_pdf, render_pdf_with_attachments, split_pdf
 from app.services.project_storage_service import ProjectStorageService
 from app.services.site_service import SiteService
 from app.services.site_note_service import SiteNoteService
@@ -138,6 +140,15 @@ SAFE_INLINE_CONTENT_TYPES = {
     "image/png",
     "image/webp",
     "text/plain",
+}
+PDF_APPEND_MAX_FILES = 20
+PDF_APPEND_MAX_TOTAL_BYTES = 100 * 1024 * 1024
+PDF_APPEND_MAX_METADATA_BYTES = 10 * 1024 * 1024
+PDF_APPEND_CONTENT_TYPES = {
+    "",
+    "application/octet-stream",
+    "application/pdf",
+    "application/x-pdf",
 }
 TIMESHEET_DOCUMENTATION_FOLDER_KEY = "dokumentation"
 TIMESHEET_NESTED_FOLDER_KEY = "zeitenlisten"
@@ -533,29 +544,26 @@ def update_project_folder_pdf(
     current_user: User = Depends(CAN_SITES_WRITE),
     db: Session = Depends(get_db),
 ) -> ProjectPdfMutationResult:
-    folder = ProjectFolderService(db).get_project_folder_for_site_by_key(
-        site_id, folder_key, current_user
-    )
-    storage = ProjectStorageService()
-    snapshot = storage.read_pdf_from_folder(
-        drive_id=folder.external_drive_id,
-        folder_item_id=folder.external_item_id,
-        item_id=item_id,
-        expected_etag=payload.etag,
-    )
-    rendered = render_pdf(snapshot["content"], payload.annotations, payload.flatten)
-    saved = storage.save_pdf_to_folder(
-        drive_id=folder.external_drive_id,
-        folder_item_id=folder.external_item_id,
-        item_id=item_id,
-        expected_etag=payload.etag,
-        content=rendered,
-        flatten=payload.flatten,
-    )
-    if payload.flatten:
-        invalidate_site_counts(db, site_id)
-        db.commit()
-    return ProjectPdfMutationResult.model_validate(saved)
+    return _save_project_pdf(site_id, folder_key, item_id, payload, current_user, db)
+
+
+@router.put(
+    "/{site_id}/documents/folders/{folder_key}/items/{item_id}/pdf/append",
+    response_model=ProjectPdfMutationResult,
+)
+def append_project_folder_pdfs(
+    site_id: int,
+    folder_key: str,
+    item_id: str,
+    metadata: UploadFile = File(...),
+    files: list[UploadFile] | None = File(default=None),
+    current_user: User = Depends(CAN_SITES_WRITE),
+    db: Session = Depends(get_db),
+) -> ProjectPdfMutationResult:
+    payload = _read_pdf_append_metadata(metadata)
+    uploads = files or []
+    _validate_pdf_append_uploads(uploads, payload)
+    return _save_project_pdf(site_id, folder_key, item_id, payload, current_user, db, uploads)
 
 
 @router.get(
@@ -730,6 +738,131 @@ def _pdf_viewer_response(
         separators=(",", ":"),
     ).encode("utf-8")
     return Response(content=metadata + b"\n" + base_pdf, media_type="application/octet-stream")
+
+
+def _save_project_pdf(
+    site_id: int,
+    folder_key: str,
+    item_id: str,
+    payload: ProjectPdfUpdate,
+    current_user: User,
+    db: Session,
+    uploads: list[UploadFile] | None = None,
+) -> ProjectPdfMutationResult:
+    folder = ProjectFolderService(db).get_project_folder_for_site_by_key(
+        site_id, folder_key, current_user
+    )
+    storage = ProjectStorageService()
+    snapshot = storage.read_pdf_from_folder(
+        drive_id=folder.external_drive_id,
+        folder_item_id=folder.external_item_id,
+        item_id=item_id,
+        expected_etag=payload.etag,
+    )
+    if isinstance(payload, ProjectPdfAppendUpdate):
+        rendered = render_pdf_with_attachments(
+            snapshot["content"],
+            payload.annotations,
+            payload.flatten,
+            _read_pdf_attachments(uploads or []),
+            payload.page_counts,
+        )
+    else:
+        rendered = render_pdf(snapshot["content"], payload.annotations, payload.flatten)
+    saved = storage.save_pdf_to_folder(
+        drive_id=folder.external_drive_id,
+        folder_item_id=folder.external_item_id,
+        item_id=item_id,
+        expected_etag=payload.etag,
+        content=rendered,
+        flatten=payload.flatten,
+    )
+    if payload.flatten:
+        invalidate_site_counts(db, site_id)
+        db.commit()
+    return ProjectPdfMutationResult.model_validate(saved)
+
+
+def _read_pdf_append_metadata(upload: UploadFile) -> ProjectPdfAppendUpdate:
+    content_type = str(upload.content_type or "").split(";", 1)[0].strip().casefold()
+    if upload.filename != "metadata.json" or content_type != "application/json":
+        raise HTTPException(
+            status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            "Das Feld metadata muss metadata.json mit Content-Type application/json sein.",
+        )
+    raw = _read_upload_limited(
+        upload,
+        PDF_APPEND_MAX_METADATA_BYTES,
+        "Die PDF-Metadaten überschreiten das Limit von 10 MiB.",
+    )
+    try:
+        return ProjectPdfAppendUpdate.model_validate_json(raw)
+    except ValidationError as error:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "Die PDF-Metadaten sind ungültig oder unvollständig.",
+        ) from error
+
+
+def _validate_pdf_append_uploads(
+    uploads: list[UploadFile], payload: ProjectPdfAppendUpdate
+) -> None:
+    if not uploads:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "Mindestens eine PDF-Datei muss angehängt werden.",
+        )
+    if len(uploads) > PDF_APPEND_MAX_FILES:
+        raise HTTPException(
+            status.HTTP_413_CONTENT_TOO_LARGE,
+            f"Pro Speichervorgang sind höchstens {PDF_APPEND_MAX_FILES} PDF-Anhänge erlaubt.",
+        )
+    if sum(upload.size or 0 for upload in uploads) > PDF_APPEND_MAX_TOTAL_BYTES:
+        raise HTTPException(
+            status.HTTP_413_CONTENT_TOO_LARGE,
+            "Die PDF-Anhänge überschreiten zusammen das Limit von 100 MiB.",
+        )
+    if len(payload.page_counts) != len(uploads) + 1:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "Die Seitenzahlen stimmen nicht mit der Anzahl der angehängten PDFs überein.",
+        )
+    for index, upload in enumerate(uploads, start=1):
+        content_type = str(upload.content_type or "").split(";", 1)[0].strip().casefold()
+        if (
+            not str(upload.filename or "").casefold().endswith(".pdf")
+            or content_type not in PDF_APPEND_CONTENT_TYPES
+        ):
+            raise HTTPException(
+                status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+                f"Anhang {index} muss eine PDF-Datei sein.",
+            )
+
+
+def _read_pdf_attachments(uploads: list[UploadFile]) -> list[bytes]:
+    attachments: list[bytes] = []
+    total_bytes = 0
+    for index, upload in enumerate(uploads, start=1):
+        content = _read_upload_limited(
+            upload,
+            PDF_APPEND_MAX_TOTAL_BYTES - total_bytes,
+            "Die PDF-Anhänge überschreiten zusammen das Limit von 100 MiB.",
+        )
+        if b"%PDF-" not in content[:1024]:
+            raise HTTPException(
+                status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+                f"Anhang {index} enthält keine gültige PDF-Datei.",
+            )
+        attachments.append(content)
+        total_bytes += len(content)
+    return attachments
+
+
+def _read_upload_limited(upload: UploadFile, max_bytes: int, error_detail: str) -> bytes:
+    content = upload.file.read(max_bytes + 1)
+    if len(content) > max_bytes:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, error_detail)
+    return content
 
 
 @router.post(

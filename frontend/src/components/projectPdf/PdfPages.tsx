@@ -7,12 +7,14 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type DragEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
 } from "react";
-import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
-
+import { Plus } from "lucide-react";
+import type { PDFPageProxy } from "pdfjs-dist";
+import type { LoadedPdf, PdfAttachment } from "./pdfAttachments";
 import { loadCompatiblePdfJs } from "../../lib/pdfJsCompatibility";
 
 import "./PdfPages.css";
@@ -32,17 +34,15 @@ type PageSize = {
   height: number;
 };
 
-type LoadedPdf = {
-  document: PDFDocumentProxy;
-  pdfjs: PdfJsModule;
-};
-
 export type PdfPagesNavigation = {
   goTo: (page: number) => void;
 };
 
 export type PdfPagesProps = {
   data: Uint8Array;
+  attachments?: PdfAttachment[];
+  onAppend?: (files: File[]) => void;
+  busy: boolean;
   showThumbnails: boolean;
   zoom: number | "width" | "fit";
   hand: boolean;
@@ -129,6 +129,7 @@ function usePageObserver(rootRef: RefObject<HTMLElement | null>, rootMargin: str
 
 type PdfSurfaceProps = {
   loadedPdf: LoadedPdf;
+  sourcePage: number;
   pageNumber: number;
   size: PageSize;
   scale: number;
@@ -143,6 +144,7 @@ type PdfSurfaceProps = {
 
 const PdfSurface = memo(function PdfSurface({
   loadedPdf,
+  sourcePage,
   pageNumber,
   size,
   scale,
@@ -185,7 +187,7 @@ const PdfSurface = memo(function PdfSurface({
     setRendered(false);
 
     const render = async () => {
-      const page = await loadedPdf.document.getPage(pageNumber);
+      const page = await loadedPdf.document.getPage(sourcePage);
       if (cancelled) return;
 
       const baseViewport = page.getViewport({ scale: 1 });
@@ -242,7 +244,7 @@ const PdfSurface = memo(function PdfSurface({
       canvas.width = 0;
       canvas.height = 0;
     };
-  }, [isNear, loadedPdf, onError, onGeometry, pageNumber, scale, thumbnail]);
+  }, [isNear, loadedPdf, onError, onGeometry, pageNumber, sourcePage, scale, thumbnail]);
 
   const style = {
     width: `${size.width * scale}px`,
@@ -276,8 +278,53 @@ type ZoomAnchor = {
   previousScale: number;
 };
 
+function ThumbnailRail({ railRef, onAppend, busy, children }: Pick<PdfPagesProps, "onAppend" | "busy"> & {
+  railRef: RefObject<HTMLElement | null>; children: ReactNode;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const [over, setOver] = useState(false);
+  const enabled = !!onAppend && !busy;
+  function dragOver(event: DragEvent) {
+    if (!event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = enabled ? "copy" : "none";
+    setOver(enabled);
+  }
+  return (
+    <aside ref={railRef} className={"pdf-pages__thumbnail-rail" + (over && enabled ? " is-file-over" : "")}
+      aria-label="Seitenvorschau" onDragEnter={dragOver} onDragOver={dragOver}
+      onDragLeave={event => {
+        if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setOver(false);
+      }}
+      onDrop={event => {
+        event.preventDefault();
+        event.stopPropagation();
+        setOver(false);
+        if (enabled && event.dataTransfer.files.length) onAppend(Array.from(event.dataTransfer.files));
+      }}>
+      {children}
+      {onAppend && <>
+        <input ref={input} hidden type="file" accept=".pdf,application/pdf" multiple disabled={busy}
+          onChange={event => {
+            const files = Array.from(event.currentTarget.files ?? []);
+            event.currentTarget.value = "";
+            if (files.length) onAppend(files);
+          }} />
+        <button type="button" className="pdf-pages__append" disabled={busy} onClick={() => input.current?.click()}
+          title="PDF auswählen oder hierher ziehen">
+          <span><Plus aria-hidden="true" /></span>PDF anhängen
+        </button>
+      </>}
+    </aside>
+  );
+}
+
 export function PdfPages({
   data,
+  attachments,
+  onAppend,
+  busy,
   showThumbnails,
   zoom,
   hand,
@@ -291,7 +338,15 @@ export function PdfPages({
 }: PdfPagesProps) {
   const [loadedPdf, setLoadedPdf] = useState<LoadedPdf | null>(null);
   const [pageSizes, setPageSizes] = useState<PageSize[]>([]);
-  const [pageCount, setPageCount] = useState(0);
+  // PDF.js addresses pages per file. Navigation and annotations always use the
+  // continuous page numbers of the combined document.
+  const pages = useMemo(() => {
+    if (!loadedPdf) return [];
+    return [loadedPdf, ...(attachments ?? [])].flatMap(pdf =>
+      Array.from({ length: pdf.document.numPages }, (_, index) => ({ pdf, sourcePage: index + 1 })),
+    );
+  }, [loadedPdf, attachments]);
+  const pageCount = pages.length;
   const [activePage, setActivePage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [dragging, setDragging] = useState(false);
@@ -322,10 +377,8 @@ export function PdfPages({
 
     setLoadedPdf(null);
     setPageSizes([]);
-    setPageCount(0);
     setActivePage(1);
     setLoading(true);
-    onCountRef.current(0);
 
     const load = async () => {
       const pdfjs = await loadCompatiblePdfJs();
@@ -337,12 +390,8 @@ export function PdfPages({
       if (cancelled) return;
       const firstViewport = firstPage.getViewport({ scale: 1 });
       const firstSize = { width: firstViewport.width, height: firstViewport.height };
-      const count = document.numPages;
-      setPageSizes(Array.from({ length: count }, () => firstSize));
-      setPageCount(count);
-      setLoadedPdf({ document, pdfjs });
+      setLoadedPdf({ document, pdfjs, firstSize });
       setLoading(false);
-      onCountRef.current(count);
     };
 
     void load().catch(() => {
@@ -355,9 +404,9 @@ export function PdfPages({
       cancelled = true;
       void loadingTask?.destroy();
     };
-  }, [data, onCountRef, onErrorRef]);
+  }, [data, onErrorRef]);
 
-  const firstSize = pageSizes[0] ?? { width: 595, height: 842 };
+  const firstSize = loadedPdf?.firstSize ?? { width: 595, height: 842 };
   const actualZoom = useMemo(() => {
     if (typeof zoom === "number") return clamp(zoom, MIN_ZOOM, MAX_ZOOM);
     if (viewportSize.width <= 0 || viewportSize.height <= 0) return 1;
@@ -433,6 +482,19 @@ export function PdfPages({
     },
     [pageCount],
   );
+
+  const previousCount = useRef(0);
+  useLayoutEffect(() => {
+    const previous = previousCount.current;
+    if (previous === pageCount && pageCount > 0) return;
+    previousCount.current = pageCount;
+    onCountRef.current(pageCount);
+    if (previous && pageCount > previous) goTo(previous + 1);
+    if (pageCount < previous) {
+      setPageSizes(sizes => sizes.slice(0, pageCount));
+      if (pageCount && activePage > pageCount) goTo(pageCount);
+    }
+  }, [activePage, goTo, onCountRef, pageCount]);
 
   useEffect(() => {
     const navigation: PdfPagesNavigation = { goTo };
@@ -570,24 +632,20 @@ export function PdfPages({
     setDragging(false);
   }, []);
 
-  const pages = useMemo(
-    () => Array.from({ length: pageCount }, (_, index) => index + 1),
-    [pageCount],
-  );
-
   return (
     <div
       className={`pdf-pages${hand ? " is-hand" : ""}${dragging ? " is-dragging" : ""}`}
       aria-busy={loading}
     >
       {showThumbnails && loadedPdf ? (
-        <aside ref={thumbnailRailRef} className="pdf-pages__thumbnail-rail" aria-label="Seitenvorschau">
+        <ThumbnailRail railRef={thumbnailRailRef} onAppend={onAppend} busy={busy}>
           <div className="pdf-pages__thumbnail-heading">
             <strong>Seiten</strong>
             <span>{pageCount}</span>
           </div>
-          {pages.map((pageNumber) => {
-            const size = pageSizes[pageNumber - 1] ?? firstSize;
+          {pages.map(({ pdf, sourcePage }, index) => {
+            const pageNumber = index + 1;
+            const size = pageSizes[index] ?? pdf.firstSize;
             const thumbnailScale = Math.min(104 / size.width, 138 / size.height);
             return (
               <button
@@ -599,7 +657,8 @@ export function PdfPages({
                 onClick={() => goTo(pageNumber)}
               >
                 <PdfSurface
-                  loadedPdf={loadedPdf}
+                  loadedPdf={pdf}
+                  sourcePage={sourcePage}
                   pageNumber={pageNumber}
                   size={size}
                   scale={thumbnailScale}
@@ -615,7 +674,7 @@ export function PdfPages({
               </button>
             );
           })}
-        </aside>
+        </ThumbnailRail>
       ) : null}
 
       <div
@@ -628,16 +687,17 @@ export function PdfPages({
       >
         {loadedPdf ? (
           <div className="pdf-pages__sheets">
-            {pages.map((pageNumber) => (
+            {pages.map(({ pdf, sourcePage }, index) => (
               <PdfSurface
-                key={pageNumber}
-                loadedPdf={loadedPdf}
-                pageNumber={pageNumber}
-                size={pageSizes[pageNumber - 1] ?? firstSize}
+                key={index + 1}
+                loadedPdf={pdf}
+                sourcePage={sourcePage}
+                pageNumber={index + 1}
+                size={pageSizes[index] ?? pdf.firstSize}
                 scale={pageScale}
                 thumbnail={false}
                 observe={observePage}
-                active={activePage === pageNumber}
+                active={activePage === index + 1}
                 onGeometry={updateGeometry}
                 onError={reportRenderError}
                 renderOverlay={renderCurrentOverlay}

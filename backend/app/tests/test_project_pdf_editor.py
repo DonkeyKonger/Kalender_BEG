@@ -12,7 +12,13 @@ from pypdf.generic import (
 import pytest
 from reportlab.pdfgen.canvas import Canvas
 
-from app.services.project_pdf_editor import render_pdf, split_pdf
+from app.services.customer_pdf_form import CustomerFormField, add_customer_form
+import app.services.project_pdf_editor as project_pdf_editor
+from app.services.project_pdf_editor import (
+    render_pdf,
+    render_pdf_with_attachments,
+    split_pdf,
+)
 
 
 def _base_pdf(*, pages: int = 1) -> bytes:
@@ -29,6 +35,16 @@ def _write(writer: PdfWriter) -> bytes:
     output = BytesIO()
     writer.write(output)
     return output.getvalue()
+
+
+def _pdf_with_text_form(value: str) -> bytes:
+    writer = PdfWriter(clone_from=PdfReader(BytesIO(_base_pdf())))
+    add_customer_form(
+        writer,
+        0,
+        [CustomerFormField("same_name", "Gleichnamiges Feld", (20, 20, 120, 24), value)],
+    )
+    return _write(writer)
 
 
 def _line(*, page: int = 1, color: str = "#d10f20") -> dict:
@@ -355,3 +371,409 @@ def test_invalid_annotation_contract_uses_german_http_error():
 
     assert raised.value.status_code == 422
     assert "Linienstärke" in str(raised.value.detail)
+
+
+def test_attachments_are_appended_in_order_and_editor_pages_are_continuous():
+    base = _base_pdf(pages=2)
+    first = _base_pdf(pages=2)
+    second = _base_pdf(pages=1)
+    annotations = [
+        _line(page=1, color="#110000"),
+        _line(page=3, color="#220000"),
+        _line(page=5, color="#330000"),
+    ]
+
+    rendered = render_pdf_with_attachments(
+        base,
+        annotations,
+        False,
+        [first, second],
+        [2, 2, 1],
+    )
+    reader = PdfReader(BytesIO(rendered))
+
+    assert len(reader.pages) == 5
+    assert [page.extract_text().strip() for page in reader.pages] == [
+        "Basis Seite 1",
+        "Basis Seite 2",
+        "Basis Seite 1",
+        "Basis Seite 2",
+        "Basis Seite 1",
+    ]
+    basis, restored = split_pdf(rendered)
+    assert restored == annotations
+    assert len(PdfReader(BytesIO(basis)).pages) == 5
+
+
+def test_attachment_beg_stamps_become_permanent_content_and_survive_future_save():
+    old_attachment_note = {**_text(), "text": "Dauerhafte Anhang-Markierung"}
+    attachment = render_pdf(_base_pdf(), [old_attachment_note], flatten=False)
+    current = [_line(page=2, color="#2244aa")]
+
+    combined = render_pdf_with_attachments(
+        _base_pdf(),
+        current,
+        False,
+        [attachment],
+        [1, 1],
+    )
+    reader = PdfReader(BytesIO(combined))
+
+    assert "Dauerhafte Anhang-Markierung" in (reader.pages[1].extract_text() or "")
+    assert [item.get_object()["/Subtype"] for item in reader.pages[1]["/Annots"]] == [
+        "/Stamp"
+    ]
+    _, restored = split_pdf(combined)
+    assert restored == current
+
+    saved_again = render_pdf(combined, [], flatten=False)
+    saved_reader = PdfReader(BytesIO(saved_again))
+    assert saved_reader.pages[1].get("/Annots") is None
+    assert "Dauerhafte Anhang-Markierung" in (saved_reader.pages[1].extract_text() or "")
+    assert b"/BEGProducer" not in saved_again
+
+
+def test_attachment_beg_stamps_leave_no_editable_marker_without_new_annotations():
+    attachment = render_pdf(
+        _base_pdf(),
+        [{**_text(), "text": "Nur fest eingebettet"}],
+        flatten=False,
+    )
+
+    combined = render_pdf_with_attachments(
+        _base_pdf(), [], False, [attachment], [1, 1]
+    )
+    basis, restored = split_pdf(combined)
+
+    assert basis == combined
+    assert restored == []
+    assert b"/BEGProducer" not in combined
+    assert "Nur fest eingebettet" in (
+        PdfReader(BytesIO(combined)).pages[1].extract_text() or ""
+    )
+
+
+def test_fixed_combination_embeds_frozen_and_current_annotations_together():
+    attachment = render_pdf(
+        _base_pdf(),
+        [{**_text(), "text": "Frühere Anhang-Notiz"}],
+        flatten=False,
+    )
+    current = [{**_text(), "page": 2, "text": "Aktuelle Editor-Notiz"}]
+
+    fixed = render_pdf_with_attachments(
+        _base_pdf(), current, True, [attachment], [1, 1]
+    )
+    page = PdfReader(BytesIO(fixed)).pages[1]
+    text = page.extract_text() or ""
+
+    assert "Frühere Anhang-Notiz" in text
+    assert "Aktuelle Editor-Notiz" in text
+    assert page.get("/Annots") is None
+    assert b"/BEGProducer" not in fixed
+
+
+def test_base_beg_stamps_are_replaced_while_attachment_stamps_are_frozen():
+    base = render_pdf(
+        _base_pdf(),
+        [{**_text(), "text": "Veraltete Basis-Markierung"}],
+        flatten=False,
+    )
+    attachment = render_pdf(
+        _base_pdf(),
+        [{**_text(), "text": "Bestehende Anhang-Markierung"}],
+        flatten=False,
+    )
+    current = [_line(page=1), _line(page=2)]
+
+    combined = render_pdf_with_attachments(base, current, False, [attachment], [1, 1])
+    basis, restored = split_pdf(combined)
+    pages = PdfReader(BytesIO(basis)).pages
+
+    assert restored == current
+    assert "Veraltete Basis-Markierung" not in (pages[0].extract_text() or "")
+    assert "Bestehende Anhang-Markierung" in (pages[1].extract_text() or "")
+    assert b"/BEGProducer" not in basis
+
+
+def test_foreign_attachment_annotations_survive_editable_combination():
+    writer = PdfWriter(clone_from=PdfReader(BytesIO(_base_pdf())))
+    writer.add_annotation(
+        0,
+        DictionaryObject(
+            {
+                NameObject("/Type"): NameObject("/Annot"),
+                NameObject("/Subtype"): NameObject("/Text"),
+                NameObject("/Rect"): ArrayObject([NumberObject(10)] * 4),
+                NameObject("/Contents"): TextStringObject("Fremder Anhang-Kommentar"),
+            }
+        ),
+    )
+
+    combined = render_pdf_with_attachments(
+        _base_pdf(),
+        [_line(page=2)],
+        False,
+        [_write(writer)],
+        [1, 1],
+    )
+    annotations = [
+        item.get_object() for item in PdfReader(BytesIO(combined)).pages[1]["/Annots"]
+    ]
+
+    assert [item["/Subtype"] for item in annotations] == ["/Text", "/Stamp"]
+    assert annotations[0]["/Contents"] == "Fremder Anhang-Kommentar"
+
+
+def test_internal_attachment_link_is_remapped_to_the_appended_target_page():
+    writer = PdfWriter(clone_from=PdfReader(BytesIO(_base_pdf(pages=2))))
+    link = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Annot"),
+            NameObject("/Subtype"): NameObject("/Link"),
+            NameObject("/Rect"): ArrayObject(
+                [NumberObject(20), NumberObject(20), NumberObject(120), NumberObject(40)]
+            ),
+            NameObject("/Dest"): ArrayObject(
+                [writer.pages[1].indirect_reference, NameObject("/Fit")]
+            ),
+            NameObject("/P"): writer.pages[0].indirect_reference,
+        }
+    )
+    writer.pages[0][NameObject("/Annots")] = ArrayObject([writer._add_object(link)])
+
+    combined = render_pdf_with_attachments(
+        _base_pdf(), [], False, [_write(writer)], [1, 2]
+    )
+    reader = PdfReader(BytesIO(combined))
+    link = reader.pages[1]["/Annots"][0].get_object()
+
+    assert link["/Subtype"] == "/Link"
+    assert link.raw_get("/Dest")[0].idnum == reader.pages[2].indirect_reference.idnum
+
+
+def test_same_named_filled_forms_from_base_and_attachments_keep_separate_values():
+    combined = render_pdf_with_attachments(
+        _pdf_with_text_form("Basiswert"),
+        [],
+        False,
+        [_pdf_with_text_form("Anhang A"), _pdf_with_text_form("Anhang B")],
+        [1, 1, 1],
+    )
+    reader = PdfReader(BytesIO(combined))
+    fields = reader.get_fields()
+
+    assert fields["same_name"]["/V"] == "Basiswert"
+    assert fields["BEG_Anhang_1.same_name"]["/V"] == "Anhang A"
+    assert fields["BEG_Anhang_2.same_name"]["/V"] == "Anhang B"
+    assert [
+        page["/Annots"][0].get_object()["/V"] for page in reader.pages
+    ] == ["Basiswert", "Anhang A", "Anhang B"]
+
+
+def test_later_attachment_merge_does_not_reuse_an_existing_form_namespace():
+    first = render_pdf_with_attachments(
+        _pdf_with_text_form("Basiswert"),
+        [],
+        False,
+        [_pdf_with_text_form("Erster Anhang")],
+        [1, 1],
+    )
+
+    second = render_pdf_with_attachments(
+        first,
+        [],
+        False,
+        [_pdf_with_text_form("Späterer Anhang")],
+        [2, 1],
+    )
+    fields = PdfReader(BytesIO(second)).get_fields()
+
+    assert fields["same_name"]["/V"] == "Basiswert"
+    assert fields["BEG_Anhang_1.same_name"]["/V"] == "Erster Anhang"
+    assert fields["BEG_Anhang_1_2.same_name"]["/V"] == "Späterer Anhang"
+
+
+def test_xfa_attachment_is_blocked_instead_of_silently_losing_form_data():
+    writer = PdfWriter(clone_from=PdfReader(BytesIO(_base_pdf())))
+    writer.root_object[NameObject("/AcroForm")] = DictionaryObject(
+        {
+            NameObject("/Fields"): ArrayObject(),
+            NameObject("/XFA"): TextStringObject("dynamic form"),
+        }
+    )
+
+    with pytest.raises(HTTPException) as raised:
+        render_pdf_with_attachments(
+            _base_pdf(), [], False, [_write(writer)], [1, 1]
+        )
+
+    assert raised.value.status_code == 409
+    assert "XFA-Formular" in str(raised.value.detail)
+
+
+def test_fixed_combination_blocks_foreign_attachment_markup_but_keeps_links():
+    marked = PdfWriter(clone_from=PdfReader(BytesIO(_base_pdf())))
+    marked.add_annotation(
+        0,
+        DictionaryObject(
+            {
+                NameObject("/Type"): NameObject("/Annot"),
+                NameObject("/Subtype"): NameObject("/Text"),
+                NameObject("/Rect"): ArrayObject([NumberObject(10)] * 4),
+            }
+        ),
+    )
+    with pytest.raises(HTTPException) as raised:
+        render_pdf_with_attachments(
+            _base_pdf(), [], True, [_write(marked)], [1, 1]
+        )
+    assert raised.value.status_code == 409
+
+    linked = PdfWriter(clone_from=PdfReader(BytesIO(_base_pdf())))
+    linked.add_uri(0, "mailto:anhang@example.invalid", (20, 20, 160, 40))
+    fixed = render_pdf_with_attachments(
+        _base_pdf(), [_line(page=2)], True, [_write(linked)], [1, 1]
+    )
+    link = PdfReader(BytesIO(fixed)).pages[1]["/Annots"][0].get_object()
+    assert link["/Subtype"] == "/Link"
+    assert link["/A"]["/URI"] == "mailto:anhang@example.invalid"
+    assert b"/BEGProducer" not in fixed
+
+
+@pytest.mark.parametrize(
+    ("attachments", "page_counts"),
+    [
+        ([], []),
+        ([_base_pdf()], [1]),
+        ([_base_pdf()], [1, 0]),
+        ([_base_pdf()], [1, True]),
+        ([_base_pdf()], [1, 2]),
+    ],
+)
+def test_attachment_page_mapping_is_strictly_validated(attachments, page_counts):
+    with pytest.raises(HTTPException) as raised:
+        render_pdf_with_attachments(_base_pdf(), [], False, attachments, page_counts)
+    assert raised.value.status_code in {409, 422}
+    assert "Seiten" in str(raised.value.detail)
+
+
+def test_editor_annotation_page_is_checked_against_combined_page_count():
+    with pytest.raises(HTTPException) as raised:
+        render_pdf_with_attachments(
+            _base_pdf(), [_line(page=3)], False, [_base_pdf()], [1, 1]
+        )
+    assert raised.value.status_code == 422
+    assert "ungültige Seite" in str(raised.value.detail)
+
+
+@pytest.mark.parametrize("as_base", [False, True])
+def test_empty_pdf_is_rejected_for_base_and_attachments(as_base):
+    empty = _write(PdfWriter())
+    base = empty if as_base else _base_pdf()
+    attachments = [] if as_base else [empty]
+    counts = [1] if as_base else [1, 1]
+
+    with pytest.raises(HTTPException) as raised:
+        render_pdf_with_attachments(base, [], False, attachments, counts)
+
+    assert raised.value.status_code == 422
+    assert "keine Seiten" in str(raised.value.detail)
+
+
+def test_invalid_attachment_is_rejected_with_attachment_context():
+    with pytest.raises(HTTPException) as raised:
+        render_pdf_with_attachments(_base_pdf(), [], False, [b"not a PDF"], [1, 1])
+    assert raised.value.status_code == 422
+    assert "PDF-Anhang 1" in str(raised.value.detail)
+
+
+@pytest.mark.parametrize(("protected", "detail"), [("encrypted", "verschlüsselt"), ("signed", "signiert")])
+@pytest.mark.parametrize("as_base", [False, True])
+def test_protected_base_or_attachment_is_never_combined(protected, detail, as_base):
+    writer = PdfWriter(clone_from=PdfReader(BytesIO(_base_pdf())))
+    if protected == "encrypted":
+        writer.encrypt("secret")
+    else:
+        signature = writer._add_object(
+            DictionaryObject(
+                {
+                    NameObject("/Type"): NameObject("/Sig"),
+                    NameObject("/ByteRange"): ArrayObject([NumberObject(0)] * 4),
+                    NameObject("/Contents"): TextStringObject("signed"),
+                }
+            )
+        )
+        field = writer._add_object(
+            DictionaryObject(
+                {
+                    NameObject("/FT"): NameObject("/Sig"),
+                    NameObject("/T"): TextStringObject("signature"),
+                    NameObject("/V"): signature,
+                }
+            )
+        )
+        writer.root_object[NameObject("/AcroForm")] = DictionaryObject(
+            {NameObject("/Fields"): ArrayObject([field])}
+        )
+    protected_pdf = _write(writer)
+
+    with pytest.raises(HTTPException) as raised:
+        render_pdf_with_attachments(
+            protected_pdf if as_base else _base_pdf(),
+            [],
+            False,
+            [] if as_base else [protected_pdf],
+            [1] if as_base else [1, 1],
+        )
+
+    assert raised.value.status_code == 409
+    assert detail in str(raised.value.detail)
+
+
+def test_attachment_pdf_version_and_user_unit_are_preserved():
+    writer = PdfWriter()
+    writer.pdf_header = "%PDF-1.7"
+    page = writer.add_blank_page(width=200, height=300)
+    page[NameObject("/UserUnit")] = NumberObject(2)
+
+    combined = render_pdf_with_attachments(
+        _base_pdf(), [], False, [_write(writer)], [1, 1]
+    )
+    reader = PdfReader(BytesIO(combined))
+
+    assert combined.startswith(b"%PDF-1.7")
+    assert float(reader.pages[1]["/UserUnit"]) == 2
+
+
+def test_attachment_catalog_action_is_not_imported():
+    writer = PdfWriter(clone_from=PdfReader(BytesIO(_base_pdf())))
+    writer.root_object[NameObject("/OpenAction")] = DictionaryObject(
+        {
+            NameObject("/S"): NameObject("/JavaScript"),
+            NameObject("/JS"): TextStringObject("app.alert('never run')"),
+        }
+    )
+
+    combined = render_pdf_with_attachments(
+        _base_pdf(), [], False, [_write(writer)], [1, 1]
+    )
+
+    assert "/OpenAction" not in PdfReader(BytesIO(combined)).trailer["/Root"]
+
+
+def test_each_pdf_is_opened_only_once(monkeypatch):
+    opened = 0
+    original = project_pdf_editor._open_reader
+
+    def counting_reader(data):
+        nonlocal opened
+        opened += 1
+        return original(data)
+
+    monkeypatch.setattr(project_pdf_editor, "_open_reader", counting_reader)
+    render_pdf_with_attachments(
+        _base_pdf(), [], False, [_base_pdf(), _base_pdf()], [1, 1, 1]
+    )
+
+    assert opened == 3

@@ -1,6 +1,7 @@
 import { ApiError, authenticatedFetch } from "../../lib/api";
 import type { ProjectFolderDocumentItem } from "../../types/site";
 import type { Annotation } from "./annotations";
+import type { PdfAttachment } from "./pdfAttachments";
 
 export type PdfSource = { data: Uint8Array; etag: string; annotations: Annotation[] };
 export type Version = { id: string; modified: string | null; author: string | null; current: boolean };
@@ -9,7 +10,8 @@ type Saved = { etag: string; item: ProjectFolderDocumentItem };
 async function send(path: string, method: "GET" | "POST" | "PUT", signal?: AbortSignal, payload?: object) {
   const response = await authenticatedFetch(path, {
     method, signal, cache: "no-store",
-    ...(payload ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) } : {}),
+    ...(payload instanceof FormData ? { body: payload }
+      : payload ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) } : {}),
   });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
@@ -38,8 +40,17 @@ export function projectPdfApi(siteId: number, folderKey: string, itemId: string)
       const response = await send(version ? versionPath(version) : base, "GET", signal);
       return decodeSource(new Uint8Array(await response.arrayBuffer()));
     },
-    async save(etag: string, annotations: Annotation[], flatten: boolean): Promise<Saved> {
-      return (await send(base, "PUT", undefined, { etag, annotations, flatten })).json();
+    async save(etag: string, annotations: Annotation[], flatten: boolean,
+      additions?: { basePages: number; files: PdfAttachment[] }): Promise<Saved> {
+      const payload = { etag, annotations, flatten };
+      if (!additions?.files.length) return (await send(base, "PUT", undefined, payload)).json();
+
+      const page_counts = [additions.basePages, ...additions.files.map(part => part.document.numPages)];
+      const metadata = new Blob([JSON.stringify({ ...payload, page_counts })], { type: "application/json" });
+      const body = new FormData();
+      body.append("metadata", metadata, "metadata.json");
+      for (const part of additions.files) body.append("files", part.file);
+      return (await send(base + "/append", "PUT", undefined, body)).json();
     },
     async versions(signal: AbortSignal): Promise<Version[]> {
       return (await send(base + "/versions", "GET", signal)).json();

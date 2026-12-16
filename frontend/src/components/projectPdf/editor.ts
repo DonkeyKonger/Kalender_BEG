@@ -1,21 +1,33 @@
 import type { Annotation, Note } from "./annotations";
+import type { PdfAttachment } from "./pdfAttachments";
 import { fitNote, noteFont, NOTE_PADDING, wrapText } from "./annotations";
 
 export type Draft = { index: number; value: Note; width: number; height: number };
-export type Editor = {
+type Snapshot = {
   items: Annotation[];
-  undo: Annotation[][];
-  redo: Annotation[][];
+  attachments: PdfAttachment[];
+};
+export type Editor = Snapshot & {
+  undo: Snapshot[];
+  redo: Snapshot[];
   selected: number;
   draft: Draft | null;
 };
 
-export function editor(items: Annotation[]): Editor {
-  return { items, undo: [], redo: [], selected: -1, draft: null };
+export function editor(items: Annotation[], attachments: PdfAttachment[] = []): Editor {
+  return { items, attachments, undo: [], redo: [], selected: -1, draft: null };
+}
+
+function snapshot({ items, attachments }: Editor): Snapshot {
+  return { items, attachments };
 }
 
 export function record(e: Editor, items: Annotation[], selected = -1): Editor {
-  return { items, undo: [...e.undo.slice(-59), e.items], redo: [], selected, draft: null };
+  return { items, attachments: e.attachments, undo: [...e.undo.slice(-59), snapshot(e)], redo: [], selected, draft: null };
+}
+
+export function appendPdfs(e: Editor, files: PdfAttachment[]): Editor {
+  return { ...record(e, e.items), attachments: [...e.attachments, ...files] };
 }
 
 export function replace(e: Editor, index: number, value: Annotation): Editor {
@@ -32,7 +44,8 @@ export function historyStep(e: Editor, direction: "undo" | "redo"): Editor {
   const source = e[direction];
   if (!source.length || e.draft) return e;
   const other = direction === "undo" ? "redo" : "undo";
-  return { ...editor(source[source.length - 1]), [direction]: source.slice(0, -1), [other]: [...e[other], e.items] };
+  return { ...e, ...source[source.length - 1], selected: -1,
+    [direction]: source.slice(0, -1), [other]: [...e[other], snapshot(e)] };
 }
 
 export function changeDraft(e: Editor, value: Note): Editor {

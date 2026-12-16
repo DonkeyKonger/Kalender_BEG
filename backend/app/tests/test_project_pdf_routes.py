@@ -1,16 +1,63 @@
 from io import BytesIO
+import inspect
 import json
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
-from pypdf import PdfWriter
+from pypdf import PdfReader, PdfWriter
 
 from app.api.dependencies import get_current_app_user
 from app.api.routes import sites
 from app.core.database import get_db
 from app.models.enums import UserRole
+
+
+PDF_APPEND_URL = "/sites/7/documents/folders/dokumentation/items/pdf-1/pdf/append"
+
+
+def test_pdf_append_route_runs_sync_work_in_fastapi_threadpool():
+    assert not inspect.iscoroutinefunction(sites.append_project_folder_pdfs)
+
+
+def append_metadata(**overrides):
+    value = {
+        "etag": '"current"',
+        "annotations": [{"kind": "line"}],
+        "flatten": False,
+        "page_counts": [3, 1],
+    }
+    value.update(overrides)
+    return value
+
+
+def append_parts(
+    metadata=None,
+    attachments=None,
+    *,
+    metadata_name="metadata.json",
+    metadata_type="application/json",
+    metadata_bytes=None,
+):
+    raw_metadata = metadata_bytes
+    if raw_metadata is None:
+        raw_metadata = json.dumps(metadata or append_metadata()).encode("utf-8")
+    parts = [("metadata", (metadata_name, raw_metadata, metadata_type))]
+    for filename, content, content_type in attachments or [
+        ("Anhang.pdf", b"%PDF-attachment", "application/pdf")
+    ]:
+        parts.append(("files", (filename, content, content_type)))
+    return parts
+
+
+def blank_pdf(page_count):
+    output = BytesIO()
+    writer = PdfWriter()
+    for _ in range(page_count):
+        writer.add_blank_page(width=200, height=300)
+    writer.write(output)
+    return output.getvalue()
 
 
 class RouteStorage:
@@ -150,6 +197,264 @@ def test_pdf_update_passes_current_bytes_annotations_etag_and_flatten_mode(
     assert response.json()["item"]["id"] == ("copy-1" if flatten else "pdf-1")
 
 
+@pytest.mark.parametrize("flatten", [False, True])
+def test_pdf_append_uses_editor_and_existing_etag_storage_flow(monkeypatch, flatten):
+    rendered = []
+    client, storage, _folders, commits, invalidations = route_client(
+        monkeypatch, UserRole.OFFICE, ["sites"]
+    )
+    monkeypatch.setattr(
+        sites,
+        "render_pdf_with_attachments",
+        lambda data, annotations, mode, attachments, page_counts: rendered.append(
+            (data, annotations, mode, attachments, page_counts)
+        )
+        or b"%PDF-combined",
+        raising=False,
+    )
+    metadata = append_metadata(flatten=flatten, page_counts=[3, 1, 2])
+    response = client.put(
+        PDF_APPEND_URL,
+        files=append_parts(
+            metadata,
+            [
+                ("Anhang A.pdf", b"%PDF-first", "application/pdf"),
+                ("Anhang B.PDF", b"%PDF-second", "application/pdf"),
+            ],
+        ),
+    )
+    assert response.status_code == 200, response.text
+    assert rendered == [
+        (
+            b"%PDF-annotated",
+            [{"kind": "line"}],
+            flatten,
+            [b"%PDF-first", b"%PDF-second"],
+            [3, 1, 2],
+        )
+    ]
+    assert storage.calls == [
+        (
+            "read",
+            {
+                "drive_id": "drive-1",
+                "folder_item_id": "folder-1",
+                "item_id": "pdf-1",
+                "expected_etag": '"current"',
+            },
+        ),
+        (
+            "save",
+            {
+                "drive_id": "drive-1",
+                "folder_item_id": "folder-1",
+                "item_id": "pdf-1",
+                "expected_etag": '"current"',
+                "content": b"%PDF-combined",
+                "flatten": flatten,
+            },
+        ),
+    ]
+    assert commits == ([True] if flatten else [])
+    assert invalidations == ([7] if flatten else [])
+
+
+@pytest.mark.parametrize(
+    "role,permissions,expected",
+    [
+        (UserRole.ADMIN, [], 200),
+        (UserRole.PROJECT_MANAGER, [], 200),
+        (UserRole.OFFICE, ["sites"], 200),
+        (UserRole.OFFICE, ["calendar"], 403),
+        (UserRole.MONTEUR, ["sites"], 403),
+    ],
+)
+def test_pdf_append_requires_office_site_write_access(
+    monkeypatch, role, permissions, expected
+):
+    client, storage, folder_calls, _commits, _invalidations = route_client(
+        monkeypatch, role, permissions
+    )
+    monkeypatch.setattr(
+        sites,
+        "render_pdf_with_attachments",
+        lambda *_args: b"%PDF-combined",
+        raising=False,
+    )
+    response = client.put(PDF_APPEND_URL, files=append_parts())
+    assert response.status_code == expected
+    if expected == 200:
+        assert folder_calls == [(7, "dokumentation", role)]
+        assert [call[0] for call in storage.calls] == ["read", "save"]
+    else:
+        assert folder_calls == [] and storage.calls == []
+
+
+def test_pdf_append_stale_etag_stops_before_editor_and_save(monkeypatch):
+    class StaleStorage(RouteStorage):
+        def read_pdf_from_folder(self, **kwargs):
+            self.calls.append(("read", kwargs))
+            raise HTTPException(409, "Die PDF-Datei wurde zwischenzeitlich geändert.")
+
+    editor_calls = []
+    storage = StaleStorage()
+    client, _storage, _folders, _commits, _invalidations = route_client(
+        monkeypatch, UserRole.PROJECT_MANAGER, [], storage
+    )
+    monkeypatch.setattr(
+        sites,
+        "render_pdf_with_attachments",
+        lambda *args: editor_calls.append(args) or b"%PDF-combined",
+        raising=False,
+    )
+    response = client.put(PDF_APPEND_URL, files=append_parts())
+    assert response.status_code == 409
+    assert [call[0] for call in storage.calls] == ["read"]
+    assert editor_calls == []
+
+
+@pytest.mark.parametrize(
+    "parts,expected,detail",
+    [
+        (
+            append_parts(metadata_name="meta.json"),
+            415,
+            "metadata.json",
+        ),
+        (
+            append_parts(metadata_type="text/plain"),
+            415,
+            "application/json",
+        ),
+        (
+            append_parts(metadata_bytes=b"{kaputt"),
+            422,
+            "Metadaten",
+        ),
+        (
+            append_parts(metadata={"etag": '"current"'}),
+            422,
+            "Metadaten",
+        ),
+        (
+            append_parts(metadata=append_metadata(page_counts=[3, 1, 2])),
+            422,
+            "Seitenzahlen",
+        ),
+        (
+            append_parts(
+                attachments=[("Anhang.txt", b"%PDF-data", "application/pdf")]
+            ),
+            415,
+            "PDF-Datei",
+        ),
+        (
+            append_parts(attachments=[("Anhang.pdf", b"kein pdf", "application/pdf")]),
+            415,
+            "gültige PDF",
+        ),
+    ],
+)
+def test_pdf_append_rejects_invalid_multipart_contract(
+    monkeypatch, parts, expected, detail
+):
+    client, storage, _folders, _commits, _invalidations = route_client(
+        monkeypatch, UserRole.OFFICE, ["sites"]
+    )
+    response = client.put(PDF_APPEND_URL, files=parts)
+    assert response.status_code == expected
+    assert detail in response.json()["detail"]
+    assert not any(call[0] == "save" for call in storage.calls)
+
+
+@pytest.mark.parametrize(
+    "content_type", ["", "application/octet-stream", "application/pdf", "application/x-pdf"]
+)
+def test_pdf_append_accepts_common_pdf_transport_types(monkeypatch, content_type):
+    client, _storage, _folders, _commits, _invalidations = route_client(
+        monkeypatch, UserRole.OFFICE, ["sites"]
+    )
+    monkeypatch.setattr(
+        sites,
+        "render_pdf_with_attachments",
+        lambda *_args: b"%PDF-combined",
+    )
+    response = client.put(
+        PDF_APPEND_URL,
+        files=append_parts(
+            attachments=[("Finder-Anhang.PDF", b"%PDF-data", content_type)]
+        ),
+    )
+    assert response.status_code == 200, response.text
+
+
+def test_pdf_append_requires_at_least_one_file(monkeypatch):
+    client, storage, _folders, _commits, _invalidations = route_client(
+        monkeypatch, UserRole.OFFICE, ["sites"]
+    )
+    response = client.put(
+        PDF_APPEND_URL,
+        files=[
+            (
+                "metadata",
+                ("metadata.json", json.dumps(append_metadata()).encode(), "application/json"),
+            )
+        ],
+    )
+    assert response.status_code == 422
+    assert "Mindestens eine PDF-Datei" in response.json()["detail"]
+    assert storage.calls == []
+
+
+def test_pdf_append_enforces_file_count_and_byte_limits(monkeypatch):
+    client, storage, _folders, _commits, _invalidations = route_client(
+        monkeypatch, UserRole.OFFICE, ["sites"]
+    )
+    monkeypatch.setattr(sites, "PDF_APPEND_MAX_FILES", 1)
+    too_many = client.put(
+        PDF_APPEND_URL,
+        files=append_parts(
+            metadata=append_metadata(page_counts=[3, 1, 1]),
+            attachments=[
+                ("A.pdf", b"%PDF-a", "application/pdf"),
+                ("B.pdf", b"%PDF-b", "application/pdf"),
+            ],
+        ),
+    )
+    assert too_many.status_code == 413
+    assert "höchstens 1 PDF-Anhänge" in too_many.json()["detail"]
+
+    monkeypatch.setattr(sites, "PDF_APPEND_MAX_FILES", 20)
+    monkeypatch.setattr(sites, "PDF_APPEND_MAX_TOTAL_BYTES", 8)
+    too_large = client.put(
+        PDF_APPEND_URL,
+        files=append_parts(
+            metadata=append_metadata(page_counts=[3, 1, 1]),
+            attachments=[
+                ("A.pdf", b"%PDF-a", "application/pdf"),
+                ("B.pdf", b"%PDF-b", "application/pdf"),
+            ],
+        ),
+    )
+    assert too_large.status_code == 413
+    assert "100 MiB" in too_large.json()["detail"]
+    assert not any(call[0] == "save" for call in storage.calls)
+
+
+def test_pdf_append_enforces_metadata_limit(monkeypatch):
+    client, storage, _folders, _commits, _invalidations = route_client(
+        monkeypatch, UserRole.OFFICE, ["sites"]
+    )
+    monkeypatch.setattr(sites, "PDF_APPEND_MAX_METADATA_BYTES", 4)
+    response = client.put(
+        PDF_APPEND_URL,
+        files=append_parts(metadata_bytes=b"12345"),
+    )
+    assert response.status_code == 413
+    assert "10 MiB" in response.json()["detail"]
+    assert storage.calls == []
+
+
 def test_pdf_version_list_preview_and_restore_contract(monkeypatch):
     client, storage, _folders, _commits, _invalidations = route_client(
         monkeypatch, UserRole.PROJECT_MANAGER, []
@@ -185,11 +490,7 @@ def test_pdf_version_list_preview_and_restore_contract(monkeypatch):
 
 
 def test_real_editor_round_trip_is_exposed_in_binary_api_body(monkeypatch):
-    output = BytesIO()
-    writer = PdfWriter()
-    writer.add_blank_page(width=200, height=300)
-    writer.write(output)
-    storage = RouteStorage(output.getvalue())
+    storage = RouteStorage(blank_pdf(1))
     client, storage, _folders, _commits, _invalidations = route_client(
         monkeypatch,
         UserRole.OFFICE,
@@ -221,3 +522,46 @@ def test_real_editor_round_trip_is_exposed_in_binary_api_body(monkeypatch):
     }
     assert base_pdf.startswith(b"%PDF-")
     assert b"/BEGProducer" not in base_pdf
+
+
+def test_real_editor_append_route_combines_pages_and_continuous_annotations(monkeypatch):
+    storage = RouteStorage(blank_pdf(1))
+    client, storage, _folders, _commits, _invalidations = route_client(
+        monkeypatch, UserRole.PROJECT_MANAGER, [], storage, stub_split=False
+    )
+    annotation = {
+        "page": 3,
+        "kind": "rectangle",
+        "color": "#ff0000",
+        "strokeWidth": 2.0,
+        "points": [{"x": 10.0, "y": 20.0}, {"x": 80.0, "y": 100.0}],
+    }
+    response = client.put(
+        PDF_APPEND_URL,
+        files=append_parts(
+            metadata=append_metadata(annotations=[annotation], page_counts=[1, 2]),
+            attachments=[("Zwei Seiten.pdf", blank_pdf(2), "application/pdf")],
+        ),
+    )
+    assert response.status_code == 200, response.text
+    combined = storage.calls[-1][1]["content"]
+    assert len(PdfReader(BytesIO(combined)).pages) == 3
+    _base, annotations = sites.split_pdf(combined)
+    assert annotations == [annotation]
+
+
+def test_real_editor_append_rejects_incorrect_reported_page_counts(monkeypatch):
+    storage = RouteStorage(blank_pdf(1))
+    client, storage, _folders, _commits, _invalidations = route_client(
+        monkeypatch, UserRole.OFFICE, ["sites"], storage
+    )
+    response = client.put(
+        PDF_APPEND_URL,
+        files=append_parts(
+            metadata=append_metadata(annotations=[], page_counts=[1, 2]),
+            attachments=[("Eine Seite.pdf", blank_pdf(1), "application/pdf")],
+        ),
+    )
+    assert response.status_code == 409
+    assert "Seitenzahl" in response.json()["detail"]
+    assert [call[0] for call in storage.calls] == ["read"]

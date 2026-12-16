@@ -398,12 +398,12 @@ test("editor history is bounded, reversible and blocked while text is being edit
   let state = editorModule.editor([first]);
   state = editorModule.record(state, [first, second], 1);
   assert.deepEqual(state.items, [first, second]);
-  assert.deepEqual(state.undo, [[first]]);
+  assert.deepEqual(state.undo, [{ items: [first], attachments: [] }]);
   assert.deepEqual(state.redo, []);
 
   const undone = editorModule.historyStep(state, "undo");
   assert.deepEqual(undone.items, [first]);
-  assert.deepEqual(undone.redo, [[first, second]]);
+  assert.deepEqual(undone.redo, [{ items: [first, second], attachments: [] }]);
   assert.deepEqual(editorModule.historyStep(undone, "redo").items, [first, second]);
 
   const editing = { ...state, draft: { index: 1, value: second, width: 200, height: 200 } };
@@ -414,6 +414,27 @@ test("editor history is bounded, reversible and blocked while text is being edit
     longHistory = editorModule.record(longHistory, [note({ text: String(index) })]);
   }
   assert.equal(longHistory.undo.length, 60);
+});
+
+test("appending PDFs is one reversible edit, independent of notes on the new pages", () => {
+  const first = note();
+  const existing = editorModule.editor([first]);
+  const a = { file: "a.pdf" }, b = { file: "b.pdf" };
+  const added = editorModule.appendPdfs(existing, [a, b]);
+  assert.strictEqual(added.items, existing.items);
+  assert.deepEqual(added.attachments, [a, b]);
+  const annotated = editorModule.record(added, [first, note({ page: 4 })]);
+  const noNote = editorModule.historyStep(annotated, "undo");
+  assert.strictEqual(noNote.attachments, added.attachments);
+  const noFiles = editorModule.historyStep(noNote, "undo");
+  assert.deepEqual(noFiles.attachments, []);
+  assert.strictEqual(noFiles.items, existing.items);
+  const restored = editorModule.historyStep(editorModule.historyStep(noFiles, "redo"), "redo");
+  assert.deepEqual(restored.attachments, [a, b]);
+  assert.strictEqual(restored.items, annotated.items);
+  const different = editorModule.appendPdfs(noFiles, [b]);
+  assert.deepEqual(different.redo, []);
+  assert.deepEqual(different.attachments, [b]);
 });
 
 test("draft completion adds, edits and rejects overflowing notes without corrupting history", () => {
@@ -440,7 +461,7 @@ test("draft completion adds, edits and rejects overflowing notes without corrupt
     draft: { index: 0, value: { ...original, text: "changed" }, width: 200, height: 200 },
   });
   assert.equal(changed.items[0].text, "changed");
-  assert.deepEqual(changed.undo, [[original]]);
+  assert.deepEqual(changed.undo, [{ items: [original], attachments: [] }]);
 
   assert.throws(
     () => editorModule.finishDraft({
@@ -507,6 +528,36 @@ test("project PDF API encodes paths and sends the exact read/save/version/restor
   assert.equal(calls[2].options.signal, controller.signal);
   assert.equal(calls[3].path, `${base}/versions/v%2F1%20%3F/restore`);
   assert.deepEqual(JSON.parse(calls[3].options.body), { etag: "etag-new" });
+});
+
+test("saving appended pages sends ordered binary PDFs, page counts, annotations and original version together", async () => {
+  const calls = [];
+  globalThis.__projectPdfAuthenticatedFetch = async (path, options) => {
+    calls.push({ path, options });
+    return jsonResponse({ etag: "new", item: { id: "doc" } });
+  };
+  const client = apiModule.projectPdfApi(7, "folder", "doc");
+  const files = [2, 1].map(numPages => ({
+    file: new File(["%PDF-", String(numPages)], numPages + ".pdf", { type: "application/pdf" }),
+    document: { numPages },
+  }));
+  const annotations = [note({ page: 6 })];
+  for (const flatten of [true, false]) {
+    await client.save("old", annotations, flatten, { basePages: 3, files });
+    const { path, options } = calls.at(-1);
+    assert.equal(path, "/sites/7/documents/folders/folder/items/doc/pdf/append");
+    assert.equal(options.method, "PUT");
+    assert.equal(options.headers, undefined, "the browser supplies the multipart boundary");
+    const metadata = options.body.get("metadata");
+    assert.equal(metadata.name, "metadata.json");
+    assert.equal(metadata.type, "application/json");
+    assert.deepEqual(JSON.parse(await metadata.text()), { etag: "old", annotations, flatten, page_counts: [3, 2, 1] });
+    const sent = options.body.getAll("files");
+    assert.deepEqual(sent.map(file => file.name), ["2.pdf", "1.pdf"]);
+    assert.deepEqual(await Promise.all(sent.map(file => file.text())), ["%PDF-2", "%PDF-1"]);
+  }
+  await client.save("new", annotations, false, { basePages: 6, files: [] });
+  assert.equal(calls.at(-1).path, "/sites/7/documents/folders/folder/items/doc/pdf");
 });
 
 test("project PDF API exposes server details and a stable fallback for non-JSON failures", async () => {

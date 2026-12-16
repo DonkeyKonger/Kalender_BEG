@@ -1,9 +1,10 @@
-import { createContext, memo, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { createContext, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
 import { ChevronDown, ChevronUp, History, LoaderCircle, RotateCcw, X } from "lucide-react";
 import { loadCompatiblePdfJs } from "../../lib/pdfJsCompatibility";
 import type { ProjectFolderDocumentItem } from "../../types/site";
 import { defaults, isNote, preferencesFor, selectedTextMarks, type Preferences, type Tool } from "./annotations";
-import { changeDraft, editor, finishDraft, historyStep, NOTE_OVERFLOW_MESSAGE, record, remove, replace, type Draft } from "./editor";
+import { appendPdfs, changeDraft, editor, finishDraft, historyStep, NOTE_OVERFLOW_MESSAGE, record, remove, replace, type Draft } from "./editor";
+import { checkAttachments, usePdfAttachments } from "./pdfAttachments";
 import { AnnotationLayer, type Entry } from "./AnnotationLayer";
 import { PdfPages, type PdfPagesNavigation, type PdfPagesProps } from "./PdfPages";
 import { PdfToolbar } from "./PdfToolbar";
@@ -30,6 +31,15 @@ function errorText(error: unknown) {
   return error instanceof Error ? error.message : "Die PDF-Anfrage ist fehlgeschlagen.";
 }
 
+// Portal events otherwise reach the upload target of the project folder underneath.
+function blockFolderDrop(event: DragEvent) {
+  event.stopPropagation();
+  if (event.dataTransfer.types.includes("Files")) {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "none";
+  }
+}
+
 function formatVersion(v: Version) {
   return v.modified ? new Date(v.modified).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" }) : "Version " + v.id;
 }
@@ -38,7 +48,7 @@ export default function ProjectPdfViewer({ siteId, folderKey, item, onSaved, onC
   const dialog = useRef<HTMLDialogElement>(null);
   const navigation = useRef<PdfPagesNavigation | null>(null);
   const api = useMemo(() => projectPdfApi(siteId, folderKey, item.id), [siteId, folderKey, item.id]);
-  const [source, setSource] = useState<PdfSource | null>(null);
+  const [source, setSource] = useState<(PdfSource & { savedAttachments?: number }) | null>(null);
   const [preview, setPreview] = useState<{ file: PdfSource; version: Version } | null>(null);
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [versions, setVersions] = useState<Version[] | null>(null);
@@ -54,8 +64,11 @@ export default function ProjectPdfViewer({ siteId, folderKey, item, onSaved, onC
   const [tool, setTool] = useState<Tool>("highlight");
   const [prefs, setPrefs] = useState(defaults);
   const [edit, setEdit] = useState(() => editor([]));
+  const readAttachments = usePdfAttachments(edit);
+  const savedAttachments = source?.savedAttachments ?? 0;
+  const hasNewPages = edit.attachments.length > savedAttachments;
   const selected = edit.items[edit.selected];
-  const dirty = Boolean(source && (source.annotations !== edit.items || edit.draft));
+  const dirty = Boolean(source && (hasNewPages || source.annotations !== edit.items || edit.draft));
   const canEdit = Boolean(source && !busy && !preview);
   const activeItems = preview?.file.annotations ?? edit.items;
   const byPage = useMemo(() => {
@@ -157,20 +170,49 @@ export default function ProjectPdfViewer({ siteId, folderKey, item, onSaved, onC
     if (marks.length) setEdit(record(edit, [...edit.items, ...marks]));
   }
 
+  // Keep the memoized page list independent of each keystroke in the current draft.
+  const appendRef = useRef<(files: File[]) => void>(null);
+  const onAppend = useCallback((files: File[]) => appendRef.current?.(files), []);
+  useLayoutEffect(() => {
+    appendRef.current = async files => {
+      if (!canEdit || !count) return;
+      try {
+        checkAttachments(files, edit.attachments.slice(savedAttachments));
+        const completed = complete();
+        if (!completed) return;
+        setBusy(true);
+        setError("");
+        setNotice("");
+        setVersionsOpen(false);
+        const added = await readAttachments(files);
+        setEdit(appendPdfs(completed, added));
+      } catch (reason) {
+        setError(errorText(reason));
+      } finally {
+        setBusy(false);
+      }
+    };
+  });
+
   async function save(flatten: boolean) {
     if (!canEdit || !source || !count) return;
     const completed = complete();
-    if (!completed || (!flatten && completed.items === source.annotations)) return;
+    if (!completed || (!flatten && !hasNewPages && completed.items === source.annotations)) return;
     setBusy(true);
     setError("");
     setNotice("");
     setVersionsOpen(false);
     try {
-      const result = await api.save(source.etag, completed.items, flatten);
+      const files = completed.attachments.slice(savedAttachments);
+      const basePages = count - files.reduce((total, part) => total + part.document.numPages, 0);
+      const result = await api.save(source.etag, completed.items, flatten, { basePages, files });
       if (flatten) {
         setNotice("„" + result.item.name + "“ als feste Kopie gespeichert. Das Original bleibt unverändert.");
       } else {
-        setSource({ ...source, etag: result.etag, annotations: completed.items });
+        // Keep the already loaded pages visible without downloading the merged
+        // document again. Further saves must only upload newly added files.
+        setSource({ ...source, etag: result.etag, annotations: completed.items, savedAttachments: completed.attachments.length });
+        if (hasNewPages) setEdit(editor(completed.items, completed.attachments));
         setNotice("Änderungen gespeichert");
       }
       onSaved(result.item);
@@ -261,6 +303,7 @@ export default function ProjectPdfViewer({ siteId, folderKey, item, onSaved, onC
   );
 
   return <dialog ref={dialog} className="project-pdf-viewer" aria-label={"PDF " + item.name}
+    onDragEnter={blockFolderDrop} onDragOver={blockFolderDrop} onDragLeave={blockFolderDrop} onDrop={blockFolderDrop}
     onKeyDown={keyDown} onCancel={event => { event.preventDefault(); close(); }}>
     <div inert={busy} className="pp-bars">
       <PdfToolbar fileName={item.name} dirty={dirty} busy={busy} ready={!!source && !!count} preview={!!preview}
@@ -283,7 +326,9 @@ export default function ProjectPdfViewer({ siteId, folderKey, item, onSaved, onC
       {dirty && <span>Vor der Wiederherstellung bitte Änderungen am Original sichern oder verwerfen.</span>}
     </div>}
     <div className="pp-body" onMouseUp={highlight}>
-      {source ? <Overlay.Provider value={renderOverlay}><Pages data={preview?.file.data ?? source.data} showThumbnails={thumbnails}
+      {source ? <Overlay.Provider value={renderOverlay}><Pages key={preview ? "version" : "current"}
+        data={preview?.file.data ?? source.data} showThumbnails={thumbnails}
+        attachments={preview ? undefined : edit.attachments} onAppend={preview ? undefined : onAppend} busy={busy}
         zoom={zoom} hand={tool === "hand"} navigationRef={navigation}
         onZoom={setZoom} onScale={setScale} onPage={setPage} onCount={setCount}
         onError={setError} renderOverlay={renderPage} /></Overlay.Provider>
