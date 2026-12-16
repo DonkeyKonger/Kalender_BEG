@@ -45,6 +45,7 @@ export type PdfPagesProps = {
   data: Uint8Array;
   attachments?: PdfAttachment[];
   ocrLayers?: Map<string, OcrPage>;
+  onOcrReady?: (pages: OcrTarget[]) => void;
   onAppend?: (files: File[]) => void;
   busy: boolean;
   showThumbnails: boolean;
@@ -331,6 +332,7 @@ export function PdfPages({
   data,
   attachments,
   ocrLayers,
+  onOcrReady,
   onAppend,
   busy,
   showThumbnails,
@@ -372,6 +374,7 @@ export function PdfPages({
   const onScaleRef = useLatest(onScale);
   const onPageRef = useLatest(onPage);
   const onCountRef = useLatest(onCount);
+  const onOcrReadyRef = useLatest(onOcrReady);
   const onErrorRef = useLatest(onError);
   const renderOverlayRef = useLatest(renderOverlay);
   const viewportSize = useElementSize(viewportRef);
@@ -492,6 +495,10 @@ export function PdfPages({
   );
 
   const previousCount = useRef(0);
+  useLayoutEffect(() => {
+    if (pages.length) onOcrReadyRef.current?.(pages);
+  }, [pages, onOcrReadyRef]);
+
   useLayoutEffect(() => {
     const previous = previousCount.current;
     if (previous === pageCount && pageCount > 0) return;

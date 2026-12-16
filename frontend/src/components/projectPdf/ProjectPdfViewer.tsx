@@ -58,7 +58,7 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const ocr = usePdfOcr(setNotice, setError);
+  const ocr = usePdfOcr({ userId, siteId, folderKey, itemId: item.id }, setNotice, setError);
   const [reload, setReload] = useState(0);
   const [page, setPage] = useState(1);
   const [count, setCount] = useState(0);
@@ -237,12 +237,14 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
     try {
       const files = completed.attachments.slice(savedAttachments);
       const basePages = count - files.reduce((total, part) => total + part.document.numPages, 0);
+      const savedPages = navigation.current?.pages;
       const result = await api.save(source.etag, completed.items, flatten, { basePages, files });
       if (flatten) {
         setNotice("„" + result.item.name + "“ als feste Kopie gespeichert. Das Original bleibt unverändert.");
       } else {
         // Keep the already loaded pages visible without downloading the merged
         // document again. Further saves must only upload newly added files.
+        if (savedPages) ocr.bind(result.etag, savedPages, true);
         setSource({ ...source, etag: result.etag, annotations: completed.items, savedAttachments: completed.attachments.length });
         if (hasNewPages) setEdit(editor(completed.items, completed.attachments));
         setNotice("Änderungen gespeichert");
@@ -378,6 +380,10 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
       {source ? <Overlay.Provider value={renderOverlay}><Pages key={preview ? "version" : "current"}
         data={preview?.file.data ?? source.data} showThumbnails={thumbnails}
         ocrLayers={preview ? undefined : ocr.layers}
+        onOcrReady={preview ? undefined : pages => {
+          const unsaved = edit.attachments.slice(savedAttachments).reduce((sum, pdf) => sum + pdf.document.numPages, 0);
+          ocr.bind(source.etag, unsaved ? pages.slice(0, -unsaved) : pages);
+        }}
         attachments={preview ? undefined : edit.attachments} onAppend={preview ? undefined : onAppend} busy={busy}
         zoom={zoom} hand={tool === "hand"} navigationRef={navigation}
         onZoom={changeZoom} onScale={setScale} onPage={setPage} onCount={setCount}

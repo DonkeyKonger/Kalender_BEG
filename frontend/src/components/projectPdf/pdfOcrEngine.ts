@@ -26,18 +26,20 @@ export async function openScanner(signal: AbortSignal) {
     const canvasContext = canvas.getContext("2d", { alpha: false });
     if (!canvasContext) throw new Error("Keine Zeichenfläche für die Texterkennung.");
     const task = page.render({ canvas, canvasContext, viewport, background: "white" });
-    const cancel = () => {
-      task.cancel();
-      // Terminating Tesseract mid-job does not settle its recognition promise.
-      canvas.width = canvas.height = 0;
-    };
+    // Terminating Tesseract does not settle an in-flight recognition promise.
+    // Release the full-resolution canvas and the caller on cancellation as well.
+    let rejectAbort: (reason: unknown) => void;
+    const aborted = new Promise<never>((_, reject) => { rejectAbort = reject; });
+    const cancel = () => { task.cancel(); rejectAbort(signal.reason); };
     signal.addEventListener("abort", cancel, { once: true });
     try {
-      await task.promise;
+      await Promise.race([task.promise, aborted]);
       signal.throwIfAborted();
-      await worker.setParameters({ tessedit_pageseg_mode: PSM.AUTO, user_defined_dpi: String(Math.round(scale * 72)) });
+      await Promise.race([worker.setParameters({
+        tessedit_pageseg_mode: PSM.AUTO, user_defined_dpi: String(Math.round(scale * 72)),
+      }), aborted]);
       signal.throwIfAborted();
-      const { data } = await worker.recognize(canvas, {}, { blocks: true, text: false });
+      const { data } = await Promise.race([worker.recognize(canvas, {}, { blocks: true, text: false }), aborted]);
       return layoutWords(data.blocks ?? [], viewport.width, viewport.height);
     } finally {
       signal.removeEventListener("abort", cancel);

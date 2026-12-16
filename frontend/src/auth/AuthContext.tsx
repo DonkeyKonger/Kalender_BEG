@@ -10,6 +10,7 @@ import {
 
 import { api, ApiError } from "../lib/api";
 import { projectThumbnailCache } from "../lib/projectThumbnailCache";
+import { projectPdfOcrCache } from "../lib/projectPdfOcrCache";
 import { canUsePushNotifications, initializePushNotifications } from "../lib/pushNotifications";
 import type { CurrentUser } from "../types/auth";
 
@@ -31,6 +32,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const loadCurrentUser = useCallback(async () => {
     if (!localStorage.getItem("kb_access_token")) {
+      projectPdfOcrCache.clear();
       setStatus("anonymous");
       return;
     }
@@ -42,6 +44,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch (error) {
       localStorage.removeItem("kb_access_token");
       projectThumbnailCache.clear();
+      projectPdfOcrCache.clear();
       setUser(null);
       setStatus("anonymous");
       if (!(error instanceof ApiError && error.status === 401)) {
@@ -65,6 +68,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(async (username: string, password: string) => {
     const token = await api.login(username, password);
+    projectPdfOcrCache.clear();
     localStorage.setItem("kb_access_token", token.access_token);
     const currentUser = await api.me();
     setUser(currentUser);
@@ -85,6 +89,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } finally {
       localStorage.removeItem("kb_access_token");
       projectThumbnailCache.clear();
+      projectPdfOcrCache.clear();
       setUser(null);
       setStatus("anonymous");
     }

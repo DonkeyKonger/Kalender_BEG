@@ -184,14 +184,15 @@ export function PdfToolbar(p: Props) {
         <i />
         {p.ocrProgress ?
           <button type="button" onClick={() => p.onOcr("cancel")} title="Texterkennung abbrechen" aria-label="Texterkennung abbrechen">
-            <LoaderCircle className="pp-spin" /><span role="status">Seite {p.ocrProgress.page} / {p.ocrProgress.total}</span><X />
+            <LoaderCircle className="pp-spin" /><span role="status">{p.ocrProgress.total === 1
+              ? "Text wird erkannt" : `${p.ocrProgress.completed} / ${p.ocrProgress.total} Seiten`}</span><X />
           </button> :
           <Popover name="ocr" label="Text erkennen" disabled={!p.ready} align="right" active={p.hasOcr}
             content={<><ScanText /><span className="pp-caption">Text erkennen</span></>}>
             <button type="button" onClick={() => p.onOcr("page")}>Aktuelle Seite</button>
             <button type="button" onClick={() => p.onOcr("missing")}>Alle Seiten ohne Text</button>
             {p.hasOcr && <button type="button" onClick={() => p.onOcr("reset")}>Texterkennung zurücksetzen</button>}
-            <small>Deutsch · lokal im Browser<br />Die Textebene gilt für diese Ansicht. Markierungen lassen sich speichern.</small>
+            <small>Deutsch · lokal im Browser<br />Erkannte Seiten bleiben in diesem Tab zwischengespeichert. Markierungen lassen sich speichern.</small>
           </Popover>}
         <div className="pp-spacer" />
         <div className="pp-options">

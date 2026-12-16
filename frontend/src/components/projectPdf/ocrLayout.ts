@@ -5,18 +5,26 @@ export type OcrTarget = { pdf: LoadedPdf; sourcePage: number };
 export type OcrWord = { text: string; x: number; y: number; width: number; height: number; startsRun?: boolean };
 export type OcrPage = { words: OcrWord[]; width: number; height: number };
 export type OcrAction = "page" | "missing" | "reset" | "cancel";
-export type OcrProgress = { page: number; total: number };
+export type OcrProgress = { completed: number; total: number };
 
 export function ocrKey({ pdf, sourcePage }: OcrTarget) {
   // Undoing an append may put a different document at the same viewer page number.
   return pdf.document.loadingTask.docId + ":" + sourcePage;
 }
 
-// Yield one page at a time, starting where the user is reading. A manual scan
-// can replace a broken text layer. Bulk scans leave all selectable pages alone.
+// One worker owns a complete high-resolution canvas and a WASM heap. Reserve
+// CPU capacity for the viewer, cap memory use on smaller devices.
+export function ocrConcurrency(cores: number, memoryGB?: number) {
+  const cpuLimit = Math.max(1, Math.floor((cores || 2) / 2));
+  const memoryLimit = memoryGB == null ? 4 : memoryGB <= 2 ? 1 : memoryGB <= 4 ? 2 : 4;
+  return Math.min(cpuLimit, memoryLimit);
+}
+
+// An async generator serializes page acquisition even with concurrent readers.
+// No pending canvases or OCR workers are needed for pages that get skipped.
 export async function* pagesForOcr(
   pages: OcrTarget[], current: number, missingOnly: boolean,
-  layers: ReadonlyMap<string, OcrPage>, signal: AbortSignal, progress: (value: OcrProgress) => void,
+  layers: ReadonlyMap<string, OcrPage>, signal: AbortSignal, skipped: () => void,
 ) {
   const first = Math.max(1, Math.min(current, pages.length));
   const order = [first];
@@ -28,17 +36,41 @@ export async function* pagesForOcr(
     const target = pages[number - 1];
     if (!target) continue;
     const key = ocrKey(target);
-    if (missingOnly && layers.has(key)) continue;
-    progress({ page: number, total: pages.length });
+    if (missingOnly && layers.has(key)) { skipped(); continue; }
     const page = await target.pdf.document.getPage(target.sourcePage);
     signal.throwIfAborted();
     if (missingOnly) {
       const content = await page.getTextContent();
       signal.throwIfAborted();
-      if (content.items.some(item => "str" in item && item.str.trim())) continue;
+      if (content.items.some(item => "str" in item && item.str.trim())) { skipped(); continue; }
     }
     yield { page, key };
   }
+}
+
+type Scanner = Awaited<ReturnType<typeof import("./pdfOcrEngine").openScanner>>;
+
+export async function scanOcrPages(
+  candidates: ReturnType<typeof pagesForOcr>, limit: number, signal: AbortSignal,
+  open: (signal: AbortSignal) => Promise<Scanner>,
+  result: (key: string, layer: OcrPage) => void,
+) {
+  // Keep the scanner private to its loop: DPI and recognition parameters on a
+  // Tesseract worker must not be changed while it is processing another page.
+  async function consume() {
+    let scan: Scanner | undefined;
+    while (!signal.aborted) {
+      const next = await candidates.next();
+      if (next.done) return;
+      signal.throwIfAborted();
+      scan ??= await open(signal);
+      signal.throwIfAborted();
+      const layer = await scan(next.value.page);
+      signal.throwIfAborted();
+      result(next.value.key, layer);
+    }
+  }
+  await Promise.all(Array.from({ length: limit }, consume));
 }
 
 export function scanScale(width: number, height: number) {
