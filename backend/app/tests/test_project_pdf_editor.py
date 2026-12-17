@@ -4,6 +4,7 @@ from fastapi import HTTPException
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import (
     ArrayObject,
+    DecodedStreamObject,
     DictionaryObject,
     NameObject,
     NumberObject,
@@ -176,6 +177,191 @@ def test_current_annotations_use_final_page_numbers_after_reordering():
     assert reader.pages[1].get("/Annots") is None
     _, restored = split_pdf(rendered)
     assert restored == [annotation]
+
+
+@pytest.mark.parametrize("flatten", [False, True])
+def test_deleted_pages_keep_natural_order_and_final_annotation_page_numbers(flatten):
+    annotation = _line(page=2)
+
+    rendered = render_pdf(
+        _base_pdf(pages=3),
+        [annotation],
+        flatten,
+        deleted_pages=[2],
+    )
+    reader = PdfReader(BytesIO(rendered))
+
+    assert [page.extract_text().splitlines()[0] for page in reader.pages] == [
+        "Basis Seite 1",
+        "Basis Seite 3",
+    ]
+    if flatten:
+        assert all(page.get("/Annots") is None for page in reader.pages)
+        assert split_pdf(rendered)[1] == []
+    else:
+        assert reader.pages[0].get("/Annots") is None
+        assert len(reader.pages[1]["/Annots"]) == 1
+        assert split_pdf(rendered)[1] == [annotation]
+
+
+def test_deleted_pages_can_be_reordered_and_rotated_by_source_page_number():
+    rendered = render_pdf(
+        _base_pdf(pages=4),
+        [],
+        False,
+        [
+            {"page": 4, "rotation": 90},
+            {"page": 1, "rotation": 0},
+            {"page": 3, "rotation": 180},
+        ],
+        [2],
+    )
+    reader = PdfReader(BytesIO(rendered))
+
+    assert [page.extract_text().strip() for page in reader.pages] == [
+        "Basis Seite 4",
+        "Basis Seite 1",
+        "Basis Seite 3",
+    ]
+    assert [int(page.get("/Rotate", 0)) % 360 for page in reader.pages] == [90, 0, 180]
+
+
+@pytest.mark.parametrize(
+    ("deleted_pages", "page_layout"),
+    [
+        ("2", None),
+        ([True], None),
+        ([0], None),
+        ([4], None),
+        ([2, 2], None),
+        ([1, 2, 3], None),
+        ([2], [{"page": 1, "rotation": 0}, {"page": 2, "rotation": 0}]),
+        ([2], [{"page": 1, "rotation": 0}]),
+    ],
+)
+def test_deleted_pages_and_survivor_layout_are_strictly_validated(
+    deleted_pages,
+    page_layout,
+):
+    with pytest.raises(HTTPException) as raised:
+        render_pdf(
+            _base_pdf(pages=3),
+            [],
+            False,
+            page_layout,
+            deleted_pages,
+        )
+
+    assert raised.value.status_code == 422
+
+
+def test_deleted_page_content_is_not_left_as_an_unreferenced_pdf_object():
+    writer = PdfWriter(clone_from=PdfReader(BytesIO(_base_pdf(pages=2))))
+    deleted_content = DecodedStreamObject()
+    deleted_content.set_data(b"q % DELETED_PAGE_CONTENT_ONLY\nQ\n")
+    writer.pages[1][NameObject("/Contents")] = writer._add_object(deleted_content)
+
+    rendered = render_pdf(_write(writer), [], False, deleted_pages=[2])
+
+    assert len(PdfReader(BytesIO(rendered)).pages) == 1
+    assert b"DELETED_PAGE_CONTENT_ONLY" not in rendered
+
+
+def test_page_deletion_preserves_document_metadata_objects():
+    writer = PdfWriter(clone_from=PdfReader(BytesIO(_base_pdf(pages=2))))
+    writer.add_metadata({"/Title": "Plan mit Löschung", "/BEGTest": "Metadatenwert"})
+
+    reader = PdfReader(
+        BytesIO(render_pdf(_write(writer), [], False, deleted_pages=[2]))
+    )
+
+    assert reader.metadata.title == "Plan mit Löschung"
+    assert reader.metadata["/BEGTest"] == "Metadatenwert"
+
+
+def test_page_deletion_removes_only_links_targeting_deleted_pages():
+    writer = PdfWriter(clone_from=PdfReader(BytesIO(_base_pdf(pages=3))))
+    links = ArrayObject()
+    for target_index, y in ((1, 20), (2, 50)):
+        link = DictionaryObject(
+            {
+                NameObject("/Type"): NameObject("/Annot"),
+                NameObject("/Subtype"): NameObject("/Link"),
+                NameObject("/Rect"): ArrayObject(
+                    [NumberObject(20), NumberObject(y), NumberObject(120), NumberObject(y + 20)]
+                ),
+                NameObject("/Dest"): ArrayObject(
+                    [writer.pages[target_index].indirect_reference, NameObject("/Fit")]
+                ),
+                NameObject("/P"): writer.pages[0].indirect_reference,
+            }
+        )
+        links.append(writer._add_object(link))
+    writer.pages[0][NameObject("/Annots")] = links
+
+    reader = PdfReader(
+        BytesIO(render_pdf(_write(writer), [], False, deleted_pages=[2]))
+    )
+    remaining = reader.pages[0]["/Annots"]
+
+    assert len(remaining) == 1
+    destination = remaining[0].get_object().raw_get("/Dest")[0]
+    assert destination.idnum == reader.pages[1].indirect_reference.idnum
+
+
+@pytest.mark.parametrize(("field_page", "is_kept"), [(0, True), (1, False)])
+def test_page_deletion_keeps_or_prunes_form_fields_with_their_page(field_page, is_kept):
+    writer = PdfWriter(clone_from=PdfReader(BytesIO(_base_pdf(pages=2))))
+    add_customer_form(
+        writer,
+        field_page,
+        [CustomerFormField("page_field", "Seitenfeld", (20, 20, 120, 24), "Wert")],
+    )
+
+    rendered = render_pdf(_write(writer), [], False, deleted_pages=[2])
+    reader = PdfReader(BytesIO(rendered))
+    fields = reader.get_fields() or {}
+
+    assert ("page_field" in fields) is is_kept
+    assert (reader.pages[0].get("/Annots") is not None) is is_kept
+    if not is_kept:
+        assert b"page_field" not in rendered
+
+
+def test_page_deletion_blocks_unhandled_catalog_references_to_deleted_page():
+    writer = PdfWriter(clone_from=PdfReader(BytesIO(_base_pdf(pages=2))))
+    writer.add_outline_item("Gelöschte Seite", 1)
+
+    with pytest.raises(HTTPException) as raised:
+        render_pdf(_write(writer), [], False, deleted_pages=[2])
+
+    assert raised.value.status_code == 409
+    assert "Verweise" in str(raised.value.detail)
+
+
+def test_cyclic_destination_dictionary_is_treated_as_unsafe_without_recursion():
+    first = DictionaryObject()
+    second = DictionaryObject()
+    first[NameObject("/D")] = second
+    second[NameObject("/D")] = first
+
+    assert project_pdf_editor._destination_targets_deleted_page(first, set()) is None
+
+
+def test_xfa_form_blocks_page_deletion_instead_of_risking_data_loss():
+    writer = PdfWriter(clone_from=PdfReader(BytesIO(_base_pdf(pages=2))))
+    writer.root_object[NameObject("/AcroForm")] = DictionaryObject(
+        {
+            NameObject("/Fields"): ArrayObject(),
+            NameObject("/XFA"): TextStringObject("dynamic form"),
+        }
+    )
+
+    with pytest.raises(HTTPException) as raised:
+        render_pdf(_write(writer), [], False, deleted_pages=[2])
+
+    assert raised.value.status_code == 409
+    assert "XFA-Formular" in str(raised.value.detail)
 
 
 def test_editable_roundtrip_uses_visible_stamps_and_removes_payload_from_basis():
@@ -502,7 +688,7 @@ def test_fixed_copy_preserves_functional_link_annotations():
 
 
 def test_signed_pdf_is_never_rewritten():
-    writer = PdfWriter(clone_from=PdfReader(BytesIO(_base_pdf())))
+    writer = PdfWriter(clone_from=PdfReader(BytesIO(_base_pdf(pages=2))))
     signature = writer._add_object(
         DictionaryObject(
             {
@@ -533,13 +719,23 @@ def test_signed_pdf_is_never_rewritten():
     assert "Signierte" in str(raised.value.detail)
 
     with pytest.raises(HTTPException) as layout_error:
-        render_pdf(source, [], False, [{"page": 1, "rotation": 0}])
+        render_pdf(
+            source,
+            [],
+            False,
+            [{"page": 1, "rotation": 0}, {"page": 2, "rotation": 0}],
+        )
     assert layout_error.value.status_code == 409
     assert "Signierte" in str(layout_error.value.detail)
 
+    with pytest.raises(HTTPException) as deletion_error:
+        render_pdf(source, [], False, deleted_pages=[2])
+    assert deletion_error.value.status_code == 409
+    assert "Signierte" in str(deletion_error.value.detail)
+
 
 def test_encrypted_pdf_is_never_rewritten():
-    writer = PdfWriter(clone_from=PdfReader(BytesIO(_base_pdf())))
+    writer = PdfWriter(clone_from=PdfReader(BytesIO(_base_pdf(pages=2))))
     writer.encrypt("secret")
     source = _write(writer)
 
@@ -550,9 +746,19 @@ def test_encrypted_pdf_is_never_rewritten():
     assert "Verschlüsselte" in str(raised.value.detail)
 
     with pytest.raises(HTTPException) as layout_error:
-        render_pdf(source, [], False, [{"page": 1, "rotation": 0}])
+        render_pdf(
+            source,
+            [],
+            False,
+            [{"page": 1, "rotation": 0}, {"page": 2, "rotation": 0}],
+        )
     assert layout_error.value.status_code == 409
     assert "Verschlüsselte" in str(layout_error.value.detail)
+
+    with pytest.raises(HTTPException) as deletion_error:
+        render_pdf(source, [], False, deleted_pages=[2])
+    assert deletion_error.value.status_code == 409
+    assert "Verschlüsselte" in str(deletion_error.value.detail)
 
 
 def test_tampered_beg_payload_is_rejected_instead_of_silently_removed():
@@ -1091,6 +1297,44 @@ def test_attachment_pages_are_reordered_after_old_beg_stamps_are_frozen():
     assert "Vorherige Anhang-Markierung" in (saved_reader.pages[0].extract_text() or "")
     assert saved_reader.pages[0].get("/Annots") is None
     assert len(saved_reader.pages[1]["/Annots"]) == 1
+
+
+@pytest.mark.parametrize("flatten", [False, True])
+def test_attachment_deletion_uses_combined_source_pages_and_keeps_surviving_beg_content(
+    flatten,
+):
+    removed_note = {**_text(), "page": 1, "text": "ENTFERNTE ANHANG-MARKIERUNG"}
+    surviving_note = {**_text(), "page": 2, "text": "ERHALTENE ANHANG-MARKIERUNG"}
+    attachment = render_pdf(
+        _base_pdf(pages=2),
+        [removed_note, surviving_note],
+        False,
+    )
+    current = [_line(page=2)]
+
+    combined = render_pdf_with_attachments(
+        _base_pdf(pages=2),
+        current,
+        flatten,
+        [attachment],
+        [2, 2],
+        deleted_pages=[2, 3],
+    )
+    reader = PdfReader(BytesIO(combined))
+
+    assert len(reader.pages) == 2
+    assert reader.pages[0].extract_text().splitlines()[0] == "Basis Seite 1"
+    final_text = reader.pages[1].extract_text() or ""
+    assert "Basis Seite 2" in final_text
+    assert "ERHALTENE ANHANG-MARKIERUNG" in final_text
+    assert "ENTFERNTE ANHANG-MARKIERUNG" not in "".join(
+        page.extract_text() or "" for page in reader.pages
+    )
+    basis, restored = split_pdf(combined)
+    assert restored == ([] if flatten else current)
+    assert "ERHALTENE ANHANG-MARKIERUNG" in (
+        PdfReader(BytesIO(basis)).pages[1].extract_text() or ""
+    )
 
 
 def test_reordered_base_and_attachment_forms_keep_their_page_and_value():

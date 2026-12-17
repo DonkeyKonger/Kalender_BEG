@@ -7,7 +7,7 @@ import type { PdfAttachment } from "./pdfAttachments";
 export type PdfSource = { data: Uint8Array<ArrayBuffer>; etag: string; annotations: Annotation[] };
 export type Version = { id: string; modified: string | null; author: string | null; current: boolean };
 type Saved = { etag: string; item: ProjectFolderDocumentItem };
-type PageChanges = { basePages: number; files: PdfAttachment[]; pageLayout?: PageEntry[] };
+type PageChanges = { basePages: number; files: PdfAttachment[]; pageLayout?: PageEntry[]; deletedPages?: number[] };
 
 function pdfForm(payload: object, changes?: PageChanges) {
   const page_counts = changes?.files.length
@@ -54,13 +54,13 @@ export function projectPdfApi(siteId: number, folderKey: string, itemId: string)
       return decodeSource(new Uint8Array(await response.arrayBuffer()));
     },
     async save(etag: string, annotations: Annotation[], flatten: boolean, additions?: PageChanges): Promise<Saved> {
-      const payload = { etag, annotations, flatten, page_layout: additions?.pageLayout };
+      const payload = { etag, annotations, flatten, page_layout: additions?.pageLayout, deleted_pages: additions?.deletedPages };
       if (!additions?.files.length) return (await send(base, "PUT", undefined, payload)).json();
       return (await send(base + "/append", "PUT", undefined, pdfForm(payload, additions))).json();
     },
     async printFile(etag: string, annotations: Annotation[], signal: AbortSignal, changes?: PageChanges, version?: string) {
       const path = base + "/print" + (version ? "?version_id=" + encodeURIComponent(version) : "");
-      const payload = { etag, annotations, flatten: false, page_layout: changes?.pageLayout };
+      const payload = { etag, annotations, flatten: false, page_layout: changes?.pageLayout, deleted_pages: changes?.deletedPages };
       const response = await send(path, "POST", signal, pdfForm(payload, changes));
       const file = await response.blob();
       if (!file.size || file.type.split(";")[0] !== "application/pdf") {

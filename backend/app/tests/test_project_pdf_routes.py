@@ -188,8 +188,8 @@ def test_pdf_update_passes_current_bytes_annotations_etag_and_flatten_mode(
     monkeypatch.setattr(
         sites,
         "render_pdf",
-        lambda data, annotations, mode, page_layout: rendered.append(
-            (data, annotations, mode, page_layout)
+        lambda data, annotations, mode, page_layout, deleted_pages: rendered.append(
+            (data, annotations, mode, page_layout, deleted_pages)
         )
         or b"%PDF-rendered",
     )
@@ -198,7 +198,7 @@ def test_pdf_update_passes_current_bytes_annotations_etag_and_flatten_mode(
         json={"etag": '"current"', "annotations": [{"type": "ink"}], "flatten": flatten},
     )
     assert response.status_code == 200
-    assert rendered == [(b"%PDF-annotated", [{"type": "ink"}], flatten, None)]
+    assert rendered == [(b"%PDF-annotated", [{"type": "ink"}], flatten, None, None)]
     assert storage.calls == [
         (
             "read",
@@ -234,8 +234,8 @@ def test_pdf_update_passes_strict_page_layout_and_annotation_view_rotation(monke
     monkeypatch.setattr(
         sites,
         "render_pdf",
-        lambda data, annotations, flatten, page_layout: rendered.append(
-            (data, annotations, flatten, page_layout)
+        lambda data, annotations, flatten, page_layout, deleted_pages: rendered.append(
+            (data, annotations, flatten, page_layout, deleted_pages)
         )
         or b"%PDF-rendered",
     )
@@ -255,7 +255,7 @@ def test_pdf_update_passes_strict_page_layout_and_annotation_view_rotation(monke
         },
     )
     assert response.status_code == 200, response.text
-    assert rendered == [(b"%PDF-annotated", [annotation], False, layout)]
+    assert rendered == [(b"%PDF-annotated", [annotation], False, layout, None)]
 
 
 @pytest.mark.parametrize(
@@ -314,10 +314,7 @@ def test_pdf_append_uses_editor_and_existing_etag_storage_flow(monkeypatch, flat
     monkeypatch.setattr(
         sites,
         "render_pdf_with_attachments",
-        lambda data, annotations, mode, attachments, page_counts, page_layout: rendered.append(
-            (data, annotations, mode, attachments, page_counts, page_layout)
-        )
-        or b"%PDF-combined",
+        lambda *args: rendered.append(args) or b"%PDF-combined",
         raising=False,
     )
     metadata = append_metadata(flatten=flatten, page_counts=[3, 1, 2])
@@ -339,6 +336,7 @@ def test_pdf_append_uses_editor_and_existing_etag_storage_flow(monkeypatch, flat
             flatten,
             [b"%PDF-first", b"%PDF-second"],
             [3, 1, 2],
+            None,
             None,
         )
     ]
@@ -376,10 +374,7 @@ def test_pdf_append_passes_page_layout_after_attachments_and_counts(monkeypatch)
     monkeypatch.setattr(
         sites,
         "render_pdf_with_attachments",
-        lambda data, annotations, flatten, attachments, page_counts, page_layout: rendered.append(
-            (data, annotations, flatten, attachments, page_counts, page_layout)
-        )
-        or b"%PDF-combined",
+        lambda *args: rendered.append(args) or b"%PDF-combined",
     )
     annotation = {"kind": "line", "page": 2, "viewRotation": 90}
     layout = [
@@ -404,6 +399,7 @@ def test_pdf_append_passes_page_layout_after_attachments_and_counts(monkeypatch)
             [b"%PDF-attachment"],
             [1, 1],
             layout,
+            None,
         )
     ]
 
@@ -468,6 +464,7 @@ def test_pdf_print_historical_version_returns_exact_bytes_without_rendering(monk
             metadata=print_metadata(
                 annotations=[{"kind": "line"}],
                 page_layout=[{"page": 1, "rotation": 90}],
+                deleted_pages=[1],
             ),
             attachments=[],
         ),
@@ -806,6 +803,61 @@ def test_real_editor_round_trip_is_exposed_in_binary_api_body(monkeypatch):
     }
     assert base_pdf.startswith(b"%PDF-")
     assert b"/BEGProducer" not in base_pdf
+
+
+@pytest.mark.parametrize("deleted_pages", [[True], ["1"], [0], [1, 1], [3], [1, 2]])
+def test_invalid_page_deletions_never_reach_storage_write(monkeypatch, deleted_pages):
+    client, storage, _, commits, _ = route_client(
+        monkeypatch, UserRole.PROJECT_MANAGER, [], RouteStorage(blank_pdf(2))
+    )
+    response = client.put(
+        "/sites/7/documents/folders/dokumentation/items/pdf-1/pdf",
+        json={"etag": '"current"', "annotations": [], "deleted_pages": deleted_pages},
+    )
+    assert response.status_code == 422
+    assert not any(action == "save" for action, _ in storage.calls)
+    assert not commits
+
+
+@pytest.mark.parametrize("operation", ["save", "copy", "append", "print"])
+def test_current_pdf_routes_apply_deletions_before_final_annotations(monkeypatch, operation):
+    client, storage, _, commits, _ = route_client(
+        monkeypatch, UserRole.PROJECT_MANAGER, [], RouteStorage(blank_pdf(3)), stub_split=False
+    )
+    metadata = print_metadata(
+        deleted_pages=[2],
+        page_layout=[{"page": 3, "rotation": 90}, {"page": 1, "rotation": 0}],
+        annotations=[printable_annotation(page=2)],
+        flatten=operation == "copy",
+    )
+    if operation in {"append", "print"}:
+        metadata["page_counts"] = [3, 1]
+        metadata["deleted_pages"].append(4)
+        parts = append_parts(metadata, [("Anhang.pdf", blank_pdf(1), "application/pdf")])
+        if operation == "print":
+            response = client.post(PDF_PRINT_URL, files=parts)
+        else:
+            response = client.put(PDF_APPEND_URL, files=parts)
+    else:
+        response = client.put(
+            "/sites/7/documents/folders/dokumentation/items/pdf-1/pdf", json=metadata
+        )
+    assert response.status_code == 200, response.text
+    if operation == "print":
+        assert [action for action, _ in storage.calls] == ["read"]
+        pdf = response.content
+    else:
+        action, saved = storage.calls[-1]
+        assert action == "save" and saved["flatten"] == (operation == "copy")
+        pdf = saved["content"]
+    pages = PdfReader(BytesIO(pdf)).pages
+    assert [page.rotation for page in pages] == [90, 0]
+    assert not pages[0].get("/Annots")
+    if operation == "copy":
+        assert pages[1].get_contents().get_data()
+    else:
+        assert pages[1]["/Annots"][0].get_object()["/Subtype"] == "/Stamp"
+    assert bool(commits) == (operation == "copy")
 
 
 def test_real_pdf_print_marks_beg_stamps_printable_without_persisting(monkeypatch):

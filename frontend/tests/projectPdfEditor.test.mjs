@@ -85,7 +85,7 @@ const eventTestPlugin = {
   name: "annotation-event-test",
   setup(builder) {
     builder.onResolve({ filter: /^lucide-react$/ }, () => ({ path: "icons", namespace: "icons" }));
-    builder.onLoad({ filter: /.*/, namespace: "icons" }, () => ({ contents: 'export const Plus="plus", RotateCw="rotate";' }));
+    builder.onLoad({ filter: /.*/, namespace: "icons" }, () => ({ contents: 'export const Plus="plus", RotateCw="rotate", Trash2="trash";' }));
     builder.onResolve({ filter: /^react(\/jsx-runtime)?$/ }, () => ({ path: "react", namespace: "layer" }));
     builder.onLoad({ filter: /.*/, namespace: "layer" }, () => ({
       contents: `
@@ -751,7 +751,7 @@ test("appending PDFs is one reversible edit, independent of notes on the new pag
   const first = note();
   const existing = editorModule.editor([first]);
   const a = { file: "a.pdf" }, b = { file: "b.pdf" };
-  const added = editorModule.appendPdfs(existing, [a, b]);
+  const added = editorModule.appendPdfs(existing, [a, b], 1);
   assert.strictEqual(added.items, existing.items);
   assert.deepEqual(added.attachments, [a, b]);
   const annotated = editorModule.record(added, [first, note({ page: 4 })]);
@@ -763,7 +763,7 @@ test("appending PDFs is one reversible edit, independent of notes on the new pag
   const restored = editorModule.historyStep(editorModule.historyStep(noFiles, "redo"), "redo");
   assert.deepEqual(restored.attachments, [a, b]);
   assert.strictEqual(restored.items, annotated.items);
-  const different = editorModule.appendPdfs(noFiles, [b]);
+  const different = editorModule.appendPdfs(noFiles, [b], 1);
   assert.deepEqual(different.redo, []);
   assert.deepEqual(different.attachments, [b]);
 });
@@ -966,6 +966,44 @@ test("moving a sheet remaps affected annotations in one reversible step", () => 
   assert.deepEqual(changePage(moved, 4, { kind: "move", from: 1, to: 3 }).items, initial.items);
 });
 
+test("deletion follows the displayed sheet, removes its marks and restores all page assignments on undo", () => {
+  const { editor, changePage, historyStep } = editorModule;
+  const marks = [1, 2, 2, 3].map(page => note({ page, text: String(page) }));
+  const moved = changePage(editor(marks), 3, { kind: "move", from: 3, to: 1 });
+  const turned = changePage(moved, 3, { kind: "rotate", page: 3 });
+  const removed = changePage(turned, 3, { kind: "delete", page: 2 });
+  assert.deepEqual(removed.layout, [{ page: 3, rotation: 0 }, { page: 2, rotation: 90 }]);
+  assert.deepEqual(removed.items.map(i => [i.page, i.text, i.viewRotation]), [[2, "2", 90], [2, "2", 90], [1, "3", undefined]]);
+  const restored = historyStep(removed, "undo");
+  assert.strictEqual(restored.items, turned.items);
+  assert.strictEqual(restored.layout, turned.layout);
+  assert.strictEqual(historyStep(restored, "redo").items, removed.items);
+  const last = changePage(removed, 2, { kind: "delete", page: 2 });
+  assert.deepEqual(last.items, [removed.items[2]]);
+  assert.strictEqual(changePage(last, 1, { kind: "delete", page: 1 }), last);
+  for (const page of [0, -1, 1.5, 3]) assert.strictEqual(changePage(removed, 2, { kind: "delete", page }), removed);
+});
+
+test("deleted tail sheets never share IDs with attachments and saved deletions are not sent twice", async () => {
+  const { pageUpdate } = await importBundle("src/components/projectPdf/pageLayout.ts");
+  const { editor, changePage, appendPdfs } = editorModule;
+  const file = { document: { numPages: 2 } };
+  const tail = changePage(editor([]), 3, { kind: "delete", page: 3 });
+  assert.deepEqual(pageUpdate(3, 0, tail.layout), { basePages: 3, pageLayout: tail.layout, deletedPages: [3] });
+  const attached = appendPdfs(tail, [file], 3);
+  assert.deepEqual(attached.layout.map(p => p.page), [1, 2, 4, 5]);
+  const firstSave = changePage(attached, 4, { kind: "delete", page: 3 });
+  assert.deepEqual(pageUpdate(5, 2, firstSave.layout), { basePages: 3, pageLayout: firstSave.layout, deletedPages: [3, 4] });
+  assert.deepEqual(pageUpdate(5, 0, firstSave.layout, firstSave.layout), { basePages: 3, pageLayout: undefined });
+  const next = appendPdfs(firstSave, [file], 5);
+  assert.deepEqual(pageUpdate(7, 2, next.layout, firstSave.layout), { basePages: 3, pageLayout: undefined });
+  const reordered = changePage(next, 5, { kind: "move", from: 5, to: 1 });
+  const result = changePage(reordered, 5, { kind: "delete", page: 4 });
+  assert.deepEqual(pageUpdate(7, 2, result.layout, firstSave.layout), {
+    basePages: 3, deletedPages: [3], pageLayout: [5, 1, 2, 4].map(page => ({ page, rotation: 0 })),
+  });
+});
+
 test("rotations preserve the creation frame for old, new and previously rotated notes", () => {
   const { editor, changePage, record, historyStep } = editorModule;
   const initial = editor([note(), note({ viewRotation: 270 }), note({ page: 2 })]);
@@ -990,7 +1028,7 @@ test("subsequent saves reference the saved PDF, including undo and interleaved a
   assert.deepEqual(relativeLayout(2, saved.layout), [{ page: 2, rotation: 0 }, { page: 1, rotation: 90 }]);
   assert.equal(relativeLayout(2, saved.layout, saved.layout), undefined);
   assert.deepEqual(relativeLayout(2, undefined, saved.layout), [{ page: 2, rotation: 270 }, { page: 1, rotation: 0 }]);
-  const extended = appendPdfs(saved, [{ document: { numPages: 2 } }]);
+  const extended = appendPdfs(saved, [{ document: { numPages: 2 } }], 2);
   assert.equal(relativeLayout(4, extended.layout, saved.layout), undefined);
   const moved = changePage(extended, 4, { kind: "move", from: 4, to: 2 });
   const result = changePage(moved, 4, { kind: "rotate", page: 3 });
@@ -1029,6 +1067,57 @@ test("ordinary saves, fixed copies and multipart saves send page_layout alongsid
       etag: "tag", annotations: items, flatten, page_layout: pageLayout, ...(files.length && { page_counts: [1, 1] }),
     });
   }
+});
+
+test("print, save and fixed copies pass the exact same explicit page deletions", async () => {
+  const calls = [];
+  globalThis.__projectPdfAuthenticatedFetch = async (_, { body, method }) => {
+    calls.push(JSON.parse(body instanceof FormData ? await body.get("metadata").text() : body));
+    if (method === "POST") return new Response("%PDF-print", { headers: { "Content-Type": "application/pdf" } });
+    return jsonResponse({ etag: "new", item: { id: "doc" } });
+  };
+  const client = apiModule.projectPdfApi(7, "folder", "doc");
+  const pageLayout = [{ page: 2, rotation: 90 }];
+  const attachment = { file: new File(["%PDF-"], "new.pdf"), document: { numPages: 1 } };
+  for (const files of [[], [attachment]]) {
+    const changes = { basePages: 2 - files.length, files, pageLayout, deletedPages: [1] };
+    for (const flatten of [true, false]) await client.save("tag", [], flatten, changes);
+    await client.printFile("tag", [], new AbortController().signal, changes);
+    for (const payload of calls.splice(0)) {
+      assert.deepEqual(payload.deleted_pages, [1]);
+      assert.deepEqual(payload.page_layout, pageLayout);
+      assert.deepEqual(payload.page_counts, files.length ? [1, 1] : undefined);
+    }
+  }
+});
+
+test("only deliberate Delete or Backspace on an editable thumbnail removes one page", t => {
+  const previous = globalThis.window;
+  globalThis.window = { requestAnimationFrame: callback => callback() };
+  t.after(() => {
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
+  });
+  const deleted = [];
+  const props = {
+    railRef: { current: null }, pageCount: 3, activePage: 1, pageKey: n => n, renderThumbnail: () => null,
+    onDelete: n => { deleted.push(n); return true; },
+  };
+  const press = (key, options = {}, overrides = {}) => {
+    const button = elements(PageRail({ ...props, ...overrides })).filter(n => n.props["data-page-number"]).at(-1);
+    let prevented = false, stopped = false;
+    button.props.onKeyDown({ key, ...options, preventDefault() { prevented = true; }, stopPropagation() { stopped = true; } });
+    assert.ok(prevented && stopped);
+  };
+  for (const key of ["Delete", "Backspace"]) {
+    press(key);
+    press(key, { repeat: true });
+    press(key, { metaKey: true });
+    press(key, {}, { pageCount: 1 });
+    press(key, {}, { busy: true });
+    press(key, {}, { onDelete: undefined });
+  }
+  assert.deepEqual(deleted, [3, 3]);
 });
 
 test("the sidebar distinguishes page moves, rotation, read-only previews and external PDF drops", () => {

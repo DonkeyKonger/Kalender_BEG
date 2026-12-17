@@ -7,7 +7,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { Plus, RotateCw } from "lucide-react";
+import { Plus, RotateCw, Trash2 } from "lucide-react";
 
 const PAGE_DRAG_TYPE = "application/x-kalender-pdf-page";
 const EDGE_SCROLL_ZONE = 48;
@@ -25,6 +25,7 @@ type PageRailProps = {
   onAppend?: (files: File[]) => void;
   onMove?: (from: number, to: number) => void;
   onRotate?: (page: number) => void;
+  onDelete?: (page: number) => boolean;
   activePage: number;
   pageCount: number;
   pageKey: (pageNumber: number) => number;
@@ -45,6 +46,7 @@ export function PageRail({
   onAppend,
   onMove,
   onRotate,
+  onDelete,
   activePage,
   pageCount,
   pageKey,
@@ -60,6 +62,34 @@ export function PageRail({
   const [draggedPage, setDraggedPage] = useState<number | null>(null);
   const [dropPosition, setDropPosition] = useState<DropPosition | null>(null);
   const [announcement, setAnnouncement] = useState("");
+  const [menu, setMenu] = useState<{ page: number; x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (!menu) return;
+    const dismiss = () => setMenu(null);
+    window.addEventListener("scroll", dismiss, true);
+    window.addEventListener("resize", dismiss);
+    return () => {
+      window.removeEventListener("scroll", dismiss, true);
+      window.removeEventListener("resize", dismiss);
+    };
+  }, [menu]);
+
+  function focusThumbnail(page: number) {
+    railRef.current?.querySelector<HTMLElement>(`[data-page-number="${page}"]`)?.focus({ preventScroll: true });
+  }
+
+  function deletePage(page: number) {
+    setMenu(null);
+    if (busy || !onDelete || draggedPageRef.current) return;
+    if (pageCount <= 1) {
+      setAnnouncement("Eine Seite muss erhalten bleiben.");
+      return;
+    }
+    if (!onDelete(page)) return;
+    setAnnouncement(`Seite ${page} gelöscht. Noch ${pageCount - 1} von ${pageCount} Seiten.`);
+    window.requestAnimationFrame(() => focusThumbnail(Math.min(page, pageCount - 1)));
+  }
 
   function stopEdgeScroll() {
     scrollSpeedRef.current = 0;
@@ -119,7 +149,13 @@ export function PageRail({
     }
   }
 
-  function handleThumbnailKeyDown(event: KeyboardEvent<HTMLButtonElement>, page: number) {
+  function handleThumbnailKeyDown(event: KeyboardEvent<HTMLElement>, page: number) {
+    if (event.key === "Delete" || event.key === "Backspace") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) deletePage(page);
+      return;
+    }
     if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const offset = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
     if (!offset) return;
@@ -222,6 +258,13 @@ export function PageRail({
             className={`pdf-pages__thumbnail-item${active ? " is-active" : ""}${draggedPage === page ? " is-dragging" : ""}`}
             data-page-rail-item={page}
             data-drop-edge={dropEdge}
+            onContextMenu={event => {
+              if (!onDelete || busy) return;
+              event.preventDefault();
+              event.stopPropagation();
+              const rect = event.currentTarget.getBoundingClientRect();
+              setMenu({ page, x: event.clientX || rect.right, y: event.clientY || rect.top });
+            }}
           >
             <div className="pdf-pages__thumbnail-visual">
               <button
@@ -231,10 +274,13 @@ export function PageRail({
                 data-page-number={page}
                 aria-label={`Seite ${page}`}
                 aria-current={active ? "page" : undefined}
-                title={canMove ? "Ziehen oder mit Alt + ↑ / ↓ verschieben" : undefined}
-                aria-keyshortcuts={canMove ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
+                title={canMove ? "Ziehen oder mit Alt + ↑ / ↓ verschieben · Entf oder Rücktaste zum Löschen" : undefined}
+                aria-keyshortcuts={canMove ? "Alt+ArrowUp Alt+ArrowDown Delete Backspace" : undefined}
                 draggable={canMove}
-                onClick={() => goTo(page)}
+                onClick={event => {
+                  event.currentTarget.focus({ preventScroll: true });
+                  goTo(page);
+                }}
                 onKeyDown={event => handleThumbnailKeyDown(event, page)}
                 onDragStart={event => {
                   if (!canMove) {
@@ -294,6 +340,29 @@ export function PageRail({
           </button>
         </>
       ) : null}
+      {menu && onDelete && !busy && (
+        <div className="pdf-pages__thumbnail-menu" role="menu" aria-label={`Seite ${menu.page}`}
+          style={{ left: menu.x, ...(menu.y > window.innerHeight - 60 ? { bottom: window.innerHeight - menu.y } : { top: menu.y }) }}
+          onContextMenu={event => { event.preventDefault(); event.stopPropagation(); }}
+          onKeyDown={event => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              setMenu(null);
+              focusThumbnail(menu.page);
+            } else if (event.key === "Delete" || event.key === "Backspace") {
+              handleThumbnailKeyDown(event, menu.page);
+            } else if (event.ctrlKey || event.metaKey) setMenu(null);
+          }}>
+          <button type="button" role="menuitem" autoFocus aria-disabled={pageCount <= 1}
+            onPointerDown={event => event.preventDefault()}
+            onBlur={() => setMenu(null)}
+            onClick={() => deletePage(menu.page)}>
+            <Trash2 aria-hidden="true" />
+            {pageCount <= 1 ? "Eine Seite muss erhalten bleiben" : `Seite ${menu.page} löschen`}
+          </button>
+        </div>
+      )}
       <span className="pdf-pages__rail-announcement" aria-live="polite">{announcement}</span>
     </aside>
   );

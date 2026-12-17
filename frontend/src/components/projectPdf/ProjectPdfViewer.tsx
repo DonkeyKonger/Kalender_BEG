@@ -4,7 +4,7 @@ import { loadCompatiblePdfJs } from "../../lib/pdfJsCompatibility";
 import type { ProjectFolderDocumentItem } from "../../types/site";
 import { defaults, isNote, preferencesFor, selectedTextMarks, type Preferences, type Tool } from "./annotations";
 import { appendPdfs, changeDraft, changePage, editor, finishDraft, historyStep, NOTE_OVERFLOW_MESSAGE, record, remove, replace, type Draft, type Editor, type PageChange } from "./editor";
-import { relativeLayout, type PageEntry } from "./pageLayout";
+import { pageUpdate, type PageEntry } from "./pageLayout";
 import { checkAttachments, usePdfAttachments } from "./pdfAttachments";
 import type { OcrTarget } from "./ocrLayout";
 import { usePdfOcr } from "./usePdfOcr";
@@ -73,7 +73,7 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
   const ocr = usePdfOcr({ userId, siteId, folderKey, itemId: item.id }, setNotice, setError);
   const [reload, setReload] = useState(0);
   const [page, setPage] = useState(1);
-  const [count, setCount] = useState(0);
+  const [sourceCount, setSourceCount] = useState(0);
   const [zoom, setZoom] = useState(() => readPdfZoom(userId));
   const [scale, setScale] = useState(typeof zoom === "number" ? zoom : 1);
   const changeZoom = useCallback((next: PdfZoom) => {
@@ -90,6 +90,7 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
   const [measureRatio, setMeasureRatio] = useState<number | null>(null);
   const [prefs, setPrefs] = useState(defaults);
   const [edit, setEdit] = useState(() => editor([]));
+  const count = sourceCount && !preview && edit.layout ? edit.layout.length : sourceCount;
   const readAttachments = usePdfAttachments(edit);
   const savedAttachments = source?.savedAttachments ?? 0;
   const hasNewPages = edit.attachments.length > savedAttachments;
@@ -118,17 +119,25 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
   useEffect(() => {
     // Closing a popover can put focus on the document body, outside the dialog.
     const modal = dialog.current;
-    function zoomKey(event: globalThis.KeyboardEvent) {
+    function viewerKey(event: globalThis.KeyboardEvent) {
       if (!modal?.open || event.defaultPrevented) return;
       if (event.target !== document.body && !(event.target instanceof Node && modal.contains(event.target))) return;
+      // WebKit can navigate back even with a modal open. Let the focused
+      // thumbnail or annotation handle the key without leaving the viewer.
+      if (event.key === "Backspace") {
+        const target = event.target;
+        if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement ||
+          (target instanceof HTMLElement && target.isContentEditable))) event.preventDefault();
+        return;
+      }
       const next = pdfZoomShortcut(event, scale);
       if (next === undefined) return;
       event.preventDefault();
       event.stopPropagation();
       if (count && !busy) zoomFromControls(next);
     }
-    document.addEventListener("keydown", zoomKey, true);
-    return () => document.removeEventListener("keydown", zoomKey, true);
+    document.addEventListener("keydown", viewerKey, true);
+    return () => document.removeEventListener("keydown", viewerKey, true);
   }, [busy, count, scale, zoomFromControls]);
   useEffect(() => {
     const controller = new AbortController();
@@ -243,7 +252,9 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
       const completed = complete();
       if (!completed) return false;
       window.getSelection()?.removeAllRanges();
-      setEdit(changePage(completed, count, change));
+      const updated = changePage(completed, count, change);
+      if (updated === completed) return false;
+      setEdit(updated);
       return true;
     };
     appendRef.current = async files => {
@@ -257,7 +268,7 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
         setNotice("");
         setVersionsOpen(false);
         const added = await readAttachments(files);
-        setEdit(appendPdfs(completed, added));
+        setEdit(appendPdfs(completed, added, sourceCount));
       } catch (reason) {
         setError(errorText(reason));
       } finally {
@@ -268,9 +279,8 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
 
   function pageChanges(completed: Editor) {
     const files = completed.attachments.slice(savedAttachments);
-    const basePages = count - files.reduce((total, part) => total + part.document.numPages, 0);
-    const pageLayout = relativeLayout(count, completed.layout, source?.savedLayout);
-    return { basePages, files, pageLayout };
+    const added = files.reduce((total, part) => total + part.document.numPages, 0);
+    return { files, ...pageUpdate(sourceCount, added, completed.layout, source?.savedLayout) };
   }
 
   async function printDocument() {
@@ -312,7 +322,8 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
     setVersionsOpen(false);
     try {
       const savedPages = navigation.current?.pages;
-      const result = await api.save(source.etag, completed.items, flatten, pageChanges(completed));
+      const changes = pageChanges(completed);
+      const result = await api.save(source.etag, completed.items, flatten, changes);
       if (flatten) {
         setNotice("„" + result.item.name + "“ als feste Kopie gespeichert. Das Original bleibt unverändert.");
       } else {
@@ -320,7 +331,8 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
         // document again. Further saves must only upload newly added files.
         if (savedPages) ocr.bind(result.etag, savedPages, true);
         setSource({ ...source, etag: result.etag, annotations: completed.items, savedLayout: completed.layout, savedAttachments: completed.attachments.length });
-        if (hasNewPages) setEdit(editor(completed.items, completed.attachments, completed.layout));
+        // After a structural save, earlier page sets are available via version history.
+        if (hasNewPages || changes.deletedPages?.length) setEdit(editor(completed.items, completed.attachments, completed.layout));
         setNotice("Änderungen gespeichert");
       }
       onSaved(result.item);
@@ -469,7 +481,7 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
         layout={preview ? undefined : edit.layout} onPageChange={preview ? undefined : onPageChange}
         attachments={preview ? undefined : edit.attachments} onAppend={preview ? undefined : onAppend} busy={busy}
         zoom={zoom} hand={tool === "hand"} navigationRef={navigation}
-        onZoom={changeZoom} onScale={setScale} onPage={setPage} onCount={setCount}
+        onZoom={changeZoom} onScale={setScale} onPage={setPage} onSourceCount={setSourceCount}
         onError={setError} renderOverlay={renderPage} /></Overlay.Provider>
         : error ? <button type="button" className="pp-retry" onClick={() => { setError(""); setReload(reload + 1); }}>Erneut laden</button>
         : <div className="pp-loading" role="status"><LoaderCircle className="pp-spin" />PDF wird geladen …</div>}

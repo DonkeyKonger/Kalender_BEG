@@ -11,14 +11,30 @@ export function initialLayout(count: number, offset = 0): PageEntry[] {
 
 // PDF.js keeps the original files open across saves. The server, however,
 // starts with the latest saved order and rotation, then appends any new files.
-export function relativeLayout(count: number, current?: PageEntry[], saved?: PageEntry[]) {
+export function relativeLayout(count: number, current?: PageEntry[], saved?: PageEntry[], alreadyDeleted = 0) {
   if (current === saved) return undefined;
   const previous = new Map(saved?.map(({ page, rotation }, i) => [page, { page: i + 1, rotation }]));
   const result = (current ?? initialLayout(count)).map(({ page, rotation }) => {
     const before = previous.get(page);
-    return { page: before?.page ?? page, rotation: (rotation - (before?.rotation ?? 0) + 360) % 360 };
+    return { page: before?.page ?? page - alreadyDeleted, rotation: (rotation - (before?.rotation ?? 0) + 360) % 360 };
   });
-  return result.some(({ page, rotation }, i) => page !== i + 1 || rotation) ? result : undefined;
+  return result.length !== count || result.some(({ page, rotation }, i) => page !== i + 1 || rotation) ? result : undefined;
+}
+
+export function pageUpdate(sourceCount: number, added: number, current?: PageEntry[], saved?: PageEntry[]) {
+  const basePages = saved?.length ?? sourceCount - added;
+  const count = basePages + added;
+  const pageLayout = relativeLayout(count, current, saved, sourceCount - count);
+  if (!pageLayout || pageLayout.length === count) return { basePages, pageLayout };
+
+  // Explicitly authorize each deletion in the server's numbering, even when
+  // only the last page was removed and the remaining order is unchanged.
+  const kept = new Set(pageLayout.map(entry => entry.page));
+  const deletedPages = [];
+  for (let page = 1; page <= count; page++) {
+    if (!kept.has(page)) deletedPages.push(page);
+  }
+  return { basePages, pageLayout, deletedPages };
 }
 
 // All helpers take the dimensions of the *visible* page, after rotation.

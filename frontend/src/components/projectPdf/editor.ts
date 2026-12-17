@@ -28,14 +28,15 @@ export function record(e: Editor, items: Annotation[], selected = -1): Editor {
   return { items, attachments: e.attachments, layout: e.layout, undo: [...e.undo.slice(-59), snapshot(e)], redo: [], selected, draft: null };
 }
 
-export function appendPdfs(e: Editor, files: PdfAttachment[]): Editor {
+export function appendPdfs(e: Editor, files: PdfAttachment[], sourceCount: number): Editor {
+  // Deleted sheets still occupy their original slots in the loaded PDF.js files.
   const layout = e.layout && e.layout.concat(initialLayout(
-    files.reduce((total, file) => total + file.document.numPages, 0), e.layout.length,
+    files.reduce((total, file) => total + file.document.numPages, 0), sourceCount,
   ));
   return { ...record(e, e.items), attachments: [...e.attachments, ...files], layout };
 }
 
-export type PageChange = { kind: "move"; from: number; to: number } | { kind: "rotate"; page: number };
+export type PageChange = { kind: "move"; from: number; to: number } | { kind: "rotate" | "delete"; page: number };
 
 export function changePage(e: Editor, count: number, change: PageChange): Editor {
   const before = e.layout ?? initialLayout(count);
@@ -44,6 +45,9 @@ export function changePage(e: Editor, count: number, change: PageChange): Editor
     const { from, to } = change;
     if (from === to || !layout[from - 1] || !layout[to - 1]) return e;
     layout.splice(to - 1, 0, ...layout.splice(from - 1, 1));
+  } else if (change.kind === "delete") {
+    if (layout.length <= 1 || !layout[change.page - 1]) return e;
+    layout.splice(change.page - 1, 1);
   } else {
     const entry = layout[change.page - 1];
     if (!entry) return e;
@@ -51,7 +55,8 @@ export function changePage(e: Editor, count: number, change: PageChange): Editor
   }
 
   const positions = new Map(layout.map(({ page }, i) => [page, i + 1]));
-  const items = e.items.map(item => {
+  const kept = change.kind === "delete" ? e.items.filter(item => item.page !== change.page) : e.items;
+  const items = kept.map(item => {
     if (change.kind === "rotate" && item.page === change.page) {
       // Preserve the annotation's own drawing coordinates, including text and
       // measurement labels. New annotations start in the new orientation.

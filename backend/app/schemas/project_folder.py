@@ -105,6 +105,7 @@ class ProjectPdfUpdate(BaseModel):
     annotations: list[dict[str, Any]]
     flatten: bool = False
     page_layout: list[ProjectPdfPageLayoutItem] | None = Field(default=None, min_length=1)
+    deleted_pages: list[Annotated[int, Field(strict=True, ge=1)]] | None = None
 
     model_config = {"extra": "forbid"}
 

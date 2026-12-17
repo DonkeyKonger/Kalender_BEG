@@ -96,6 +96,36 @@
   max-width: 100%;
 }
 
+.pdf-pages__thumbnail-menu {
+  position: fixed;
+  z-index: 20;
+  margin: 0;
+  max-width: calc(100vw - 16px);
+  padding: 4px;
+  background: #fff;
+  border: 1px solid #cfdae6;
+  border-radius: 6px;
+  box-shadow: 0 4px 16px #10283f26;
+}
+
+.pdf-pages__thumbnail-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  color: #b4232a;
+  background: transparent;
+  border: none;
+  border-radius: 3px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pdf-pages__thumbnail-menu button svg { width: 16px; height: 16px; }
+.pdf-pages__thumbnail-menu button:is(:hover, :focus-visible) { background: #fff0ef; }
+.pdf-pages__thumbnail-menu button[aria-disabled="true"] { color: #566d85; background: transparent; cursor: default; }
+
 .pdf-pages__thumbnail[draggable="true"] { cursor: grab; }
 .pdf-pages__thumbnail-item.is-dragging .pdf-pages__thumbnail { cursor: grabbing; }
 

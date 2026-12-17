@@ -61,7 +61,7 @@ export type PdfPagesProps = {
   onZoom: (zoom: number) => void;
   onScale: (actualZoom: number) => void;
   onPage: (page: number) => void;
-  onCount: (count: number) => void;
+  onSourceCount: (count: number) => void;
   onError: (message: string) => void;
   renderOverlay: (
     page: number,
@@ -354,7 +354,7 @@ export function PdfPages({
   onZoom,
   onScale,
   onPage,
-  onCount,
+  onSourceCount,
   onError,
   renderOverlay,
   navigationRef,
@@ -394,7 +394,6 @@ export function PdfPages({
   const onZoomRef = useLatest(onZoom);
   const onScaleRef = useLatest(onScale);
   const onPageRef = useLatest(onPage);
-  const onCountRef = useLatest(onCount);
   const onOcrReadyRef = useLatest(onOcrReady);
   const onErrorRef = useLatest(onError);
   const renderOverlayRef = useLatest(renderOverlay);
@@ -520,39 +519,35 @@ export function PdfPages({
     [pageCount],
   );
 
-  const previousCount = useRef(0);
   useLayoutEffect(() => {
+    onSourceCount(sourcePages.length);
     if (sourcePages.length) onOcrReadyRef.current?.(sourcePages);
-  }, [sourcePages, onOcrReadyRef]);
+  }, [sourcePages, onOcrReadyRef, onSourceCount]);
 
   const requestedPage = useRef<number | null>(null);
   const previousPages = useRef(pages);
+  const previousSourceCount = useRef(0);
   function applyChange(change: PageChange) {
-    if (onPageChange?.(change)) requestedPage.current = change.kind === "move" ? change.to : change.page;
+    if (!onPageChange?.(change)) return false;
+    requestedPage.current = change.kind === "move" ? change.to : change.page;
+    return true;
   }
 
   useLayoutEffect(() => {
     const previous = previousPages.current;
+    const sourceCount = previousSourceCount.current;
     previousPages.current = pages;
-    if (previous === pages || previous.length !== pageCount || !pageCount) return;
-    // Keep the same physical sheet in view on undo/redo as well.
+    previousSourceCount.current = sourcePages.length;
+    if (previous === pages || !previous.length || !pageCount) return;
+    // Sizes are indexed by physical sheet. Only undoing an attachment removes
+    // source slots. Restoring a deleted page isn't a new attachment either.
+    if (sourcePages.length < sourceCount) setPageSizes(sizes => sizes.slice(0, sourcePages.length));
     const activeId = previous[activePage - 1]?.sheet.page;
-    const target = requestedPage.current ?? (pages.findIndex(p => p.sheet.page === activeId) + 1);
+    const retained = pages.findIndex(p => p.sheet.page === activeId) + 1;
+    const target = sourcePages.length > sourceCount ? previous.length + 1 : requestedPage.current ?? (retained || activePage);
     requestedPage.current = null;
-    if (target) goTo(target);
-  }, [pages, pageCount, activePage, goTo]);
-
-  useLayoutEffect(() => {
-    const previous = previousCount.current;
-    if (previous === pageCount && pageCount > 0) return;
-    previousCount.current = pageCount;
-    onCountRef.current(pageCount);
-    if (previous && pageCount > previous) goTo(previous + 1);
-    if (pageCount < previous) {
-      setPageSizes(sizes => sizes.slice(0, pageCount));
-      if (pageCount && activePage > pageCount) goTo(pageCount);
-    }
-  }, [activePage, goTo, onCountRef, pageCount]);
+    goTo(target);
+  }, [pages, pageCount, sourcePages.length, activePage, goTo]);
 
   useEffect(() => {
     const viewport = viewportRef.current;
@@ -704,6 +699,14 @@ export function PdfPages({
     setDragging(false);
   }, []);
 
+  function focusDocumentFromRail() {
+    // Annotation gestures prevent the browser's normal focus change. Stop
+    // targeting the last thumbnail once the user works in the document.
+    if (thumbnailRailRef.current?.contains(document.activeElement)) {
+      viewportRef.current?.focus({ preventScroll: true });
+    }
+  }
+
   return (
     <div
       className={`pdf-pages${hand ? " is-hand" : ""}${dragging ? " is-dragging" : ""}`}
@@ -713,6 +716,7 @@ export function PdfPages({
         <PageRail railRef={thumbnailRailRef} onAppend={onAppend} busy={busy}
           onMove={onPageChange ? (from, to) => applyChange({ kind: "move", from, to }) : undefined}
           onRotate={onPageChange ? page => applyChange({ kind: "rotate", page }) : undefined}
+          onDelete={onPageChange ? page => applyChange({ kind: "delete", page }) : undefined}
           activePage={activePage} pageCount={pageCount} goTo={goTo}
           pageKey={page => pages[page - 1].sheet.page}
           registerThumbnail={registerThumbnailElement}
@@ -743,6 +747,11 @@ export function PdfPages({
       <div
         ref={viewportRef}
         className="pdf-pages__viewport"
+        tabIndex={-1}
+        onScroll={event => {
+          if (navigationTop.current !== event.currentTarget.scrollTop) focusDocumentFromRail();
+        }}
+        onPointerDownCapture={focusDocumentFromRail}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={finishDrag}

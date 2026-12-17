@@ -850,8 +850,15 @@ def _render_project_pdf_update(
             _read_pdf_attachments(uploads),
             payload.page_counts,
             page_layout,
+            payload.deleted_pages,
         )
-    return render_pdf(content, payload.annotations, payload.flatten, page_layout)
+    return render_pdf(
+        content,
+        payload.annotations,
+        payload.flatten,
+        page_layout,
+        payload.deleted_pages,
+    )
 
 
 def _read_pdf_append_metadata(upload: UploadFile) -> ProjectPdfAppendUpdate:

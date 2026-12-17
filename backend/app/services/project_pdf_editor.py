@@ -16,6 +16,7 @@ from pypdf.generic import (
     DecodedStreamObject,
     DictionaryObject,
     FloatObject,
+    IndirectObject,
     NameObject,
     NumberObject,
     TextStringObject,
@@ -131,15 +132,22 @@ def render_pdf(
     annotations: list[dict],
     flatten: bool,
     page_layout: list[dict] | None = None,
+    deleted_pages: list[int] | None = None,
 ) -> bytes:
     """Render current annotations either as editable stamps or fixed content."""
 
     content = _pdf_bytes(data)
-    _validate_render_arguments(annotations, flatten, page_layout)
+    _validate_render_arguments(annotations, flatten, page_layout, deleted_pages)
 
     # Clearing an already clean, editable document is a true no-op.  This also
     # avoids touching a signed/encrypted document when no change was requested.
-    if not flatten and not annotations and page_layout is None and _MARKER not in content:
+    if (
+        not flatten
+        and not annotations
+        and page_layout is None
+        and not deleted_pages
+        and _MARKER not in content
+    ):
         return content
 
     reader = _open_reader(content)
@@ -147,8 +155,12 @@ def render_pdf(
         raise _conflict("Verschlüsselte PDF-Dateien können im Kalender nicht verändert werden.")
 
     _find_beg_annotations(reader)
-    normalized = _normalize_annotations(annotations, reader)
-    normalized_layout = _normalize_page_layout(page_layout, len(reader.pages))
+    deleted = _normalize_deleted_pages(deleted_pages, len(reader.pages))
+    normalized_layout = _normalize_page_layout(page_layout, len(reader.pages), deleted)
+    normalized = _normalize_annotations_for_page_count(
+        annotations,
+        len(reader.pages) - len(deleted),
+    )
     if _is_signed(reader):
         raise _conflict("Signierte PDF-Dateien dürfen nicht verändert werden.")
 
@@ -167,6 +179,7 @@ def render_pdf_with_attachments(
     attachments: list[bytes],
     page_counts: list[int],
     page_layout: list[dict] | None = None,
+    deleted_pages: list[int] | None = None,
 ) -> bytes:
     """Append PDFs and render editor annotations over the continuous page range.
 
@@ -177,7 +190,7 @@ def render_pdf_with_attachments(
     """
 
     content = _pdf_bytes(data)
-    _validate_render_arguments(annotations, flatten, page_layout)
+    _validate_render_arguments(annotations, flatten, page_layout, deleted_pages)
     counts = _validate_attachment_arguments(attachments, page_counts)
 
     readers: list[PdfReader] = [_open_reader(content)]
@@ -212,8 +225,12 @@ def render_pdf_with_attachments(
             )
 
     total_pages = sum(actual_counts)
-    normalized = _normalize_annotations_for_page_count(annotations, total_pages)
-    normalized_layout = _normalize_page_layout(page_layout, total_pages)
+    deleted = _normalize_deleted_pages(deleted_pages, total_pages)
+    normalized_layout = _normalize_page_layout(page_layout, total_pages, deleted)
+    normalized = _normalize_annotations_for_page_count(
+        annotations,
+        total_pages - len(deleted),
+    )
     writer = _clone_writer(readers, for_rendering=True)
     _remove_beg_annotations(writer)
 
@@ -254,6 +271,7 @@ def _validate_render_arguments(
     annotations: Any,
     flatten: Any,
     page_layout: Any,
+    deleted_pages: Any,
 ) -> None:
     if not isinstance(flatten, bool):
         raise _invalid("Die Angabe für die feste PDF-Kopie ist ungültig.")
@@ -261,6 +279,8 @@ def _validate_render_arguments(
         raise _invalid("Die PDF-Anmerkungen müssen als Liste übergeben werden.")
     if page_layout is not None and not isinstance(page_layout, list):
         raise _invalid("Die PDF-Seitenanordnung muss als Liste übergeben werden.")
+    if deleted_pages is not None and not isinstance(deleted_pages, list):
+        raise _invalid("Die zu löschenden PDF-Seiten müssen als Liste übergeben werden.")
 
 
 def _validate_attachment_arguments(attachments: Any, page_counts: Any) -> list[int]:
@@ -276,14 +296,20 @@ def _validate_attachment_arguments(attachments: Any, page_counts: Any) -> list[i
 def _normalize_page_layout(
     value: list[dict] | None,
     page_count: int,
+    deleted_pages: set[int] | None = None,
 ) -> list[tuple[int, int]] | None:
+    deleted = deleted_pages or set()
     if value is None:
-        return None
+        if not deleted:
+            return None
+        return [(page_index, 0) for page_index in range(page_count) if page_index not in deleted]
     if page_count <= 0:
         raise _invalid("Die PDF-Datei enthält keine Seiten.")
-    if len(value) != page_count:
+    expected_pages = set(range(page_count)) - deleted
+    if len(value) != len(expected_pages):
         raise _invalid(
-            "Die PDF-Seitenanordnung muss jede Quellseite genau einmal enthalten."
+            "Die PDF-Seitenanordnung muss jede Quellseite, die nicht gelöscht wird, "
+            "genau einmal enthalten."
         )
 
     result: list[tuple[int, int]] = []
@@ -296,10 +322,27 @@ def _normalize_page_layout(
         rotation = _quarter_turn(entry["rotation"], "Die zusätzliche Seitendrehung")
         result.append((page - 1, rotation))
 
-    if {page_index for page_index, _ in result} != set(range(page_count)):
+    if {page_index for page_index, _ in result} != expected_pages:
         raise _invalid(
-            "Die PDF-Seitenanordnung muss jede Quellseite genau einmal enthalten."
+            "Die PDF-Seitenanordnung muss jede Quellseite, die nicht gelöscht wird, "
+            "genau einmal enthalten."
         )
+    return result
+
+
+def _normalize_deleted_pages(value: list[int] | None, page_count: int) -> set[int]:
+    if value is None:
+        return set()
+    result: set[int] = set()
+    for page in value:
+        if type(page) is not int or not 1 <= page <= page_count:
+            raise _invalid("Die Liste der zu löschenden PDF-Seiten ist ungültig.")
+        page_index = page - 1
+        if page_index in result:
+            raise _invalid("Eine PDF-Seite darf nur einmal gelöscht werden.")
+        result.add(page_index)
+    if page_count > 0 and len(result) == page_count:
+        raise _invalid("Mindestens eine PDF-Seite muss erhalten bleiben.")
     return result
 
 
@@ -311,10 +354,30 @@ def _apply_page_layout(
         return
 
     source_pages = list(writer.pages)
-    if len(source_pages) != len(page_layout):
+    source_indices = [source_index for source_index, _ in page_layout]
+    if (
+        not page_layout
+        or len(source_indices) != len(set(source_indices))
+        or any(not 0 <= source_index < len(source_pages) for source_index in source_indices)
+    ):
         raise _invalid("Die PDF-Seitenanordnung passt nicht zur PDF-Datei.")
     source_geometries = [_page_geometry(page) for page in source_pages]
     ordered_pages = [source_pages[source_index] for source_index, _ in page_layout]
+    deleted_indices = set(range(len(source_pages))) - set(source_indices)
+    deleted_references = {
+        marker
+        for index in deleted_indices
+        if (marker := _reference_marker(source_pages[index].indirect_reference)) is not None
+    }
+    if deleted_indices:
+        if not deleted_references:
+            raise _invalid("Die zu löschenden PDF-Seiten konnten nicht ermittelt werden.")
+        _prepare_page_deletion(
+            writer,
+            source_pages,
+            deleted_indices,
+            deleted_references,
+        )
 
     # Rebuild only the page-tree order. Reusing the existing indirect page
     # references keeps link destinations, widgets, outlines, boxes and content
@@ -339,6 +402,292 @@ def _apply_page_layout(
     pages_root[NameObject("/Kids")] = references
     pages_root[NameObject("/Count")] = NumberObject(len(ordered_pages))
     writer.flattened_pages = ordered_pages
+    if deleted_indices:
+        reachable_objects = _collect_reachable_object_ids(writer, deleted_references)
+        for object_index in range(len(writer._objects)):
+            if object_index + 1 not in reachable_objects:
+                writer._objects[object_index] = None
+
+
+def _prepare_page_deletion(
+    writer: PdfWriter,
+    source_pages: list[DictionaryObject],
+    deleted_indices: set[int],
+    deleted_references: set[tuple[int, int]],
+) -> None:
+    _remove_links_to_deleted_pages(source_pages, deleted_indices, deleted_references)
+    _prune_deleted_form_fields(writer, source_pages, deleted_indices, deleted_references)
+    _remove_deleted_open_action(writer, deleted_references)
+
+
+def _remove_links_to_deleted_pages(
+    pages: list[DictionaryObject],
+    deleted_indices: set[int],
+    deleted_references: set[tuple[int, int]],
+) -> None:
+    for page_index, page in enumerate(pages):
+        if page_index in deleted_indices:
+            continue
+        kept = ArrayObject()
+        changed = False
+        for reference in _page_annotation_references(page):
+            annotation = reference.get_object()
+            if not isinstance(annotation, DictionaryObject) or annotation.get("/Subtype") != "/Link":
+                kept.append(reference)
+                continue
+            status = _link_targets_deleted_page(annotation, deleted_references)
+            if status is None:
+                raise _conflict(
+                    "Das PDF enthält einen Seitenverweis, der beim Löschen nicht sicher "
+                    "aktualisiert werden kann."
+                )
+            if status:
+                changed = True
+            else:
+                kept.append(reference)
+        if changed:
+            if kept:
+                page[NameObject("/Annots")] = kept
+            elif "/Annots" in page:
+                del page[NameObject("/Annots")]
+
+
+def _link_targets_deleted_page(
+    annotation: DictionaryObject,
+    deleted_references: set[tuple[int, int]],
+) -> bool | None:
+    if "/Dest" in annotation:
+        status = _destination_targets_deleted_page(
+            annotation.raw_get("/Dest"),
+            deleted_references,
+        )
+        if status is not False:
+            return status
+    action = annotation.get("/A")
+    action = action.get_object() if hasattr(action, "get_object") else action
+    if (
+        isinstance(action, DictionaryObject)
+        and action.get("/S") == "/GoTo"
+        and "/D" in action
+    ):
+        return _destination_targets_deleted_page(action.raw_get("/D"), deleted_references)
+    return False
+
+
+def _destination_targets_deleted_page(
+    value: Any,
+    deleted_references: set[tuple[int, int]],
+    visited: set[tuple[str, int, int] | tuple[str, int]] | None = None,
+) -> bool | None:
+    marker = _reference_marker(value)
+    if marker in deleted_references:
+        return True
+    seen = set() if visited is None else visited
+    identity: tuple[str, int, int] | tuple[str, int]
+    identity = ("ref", *marker) if marker is not None else ("object", id(value))
+    if identity in seen or len(seen) >= 32:
+        return None
+    seen.add(identity)
+    resolved = value.get_object() if hasattr(value, "get_object") else value
+    if isinstance(resolved, DictionaryObject) and "/D" in resolved:
+        return _destination_targets_deleted_page(
+            resolved.raw_get("/D"),
+            deleted_references,
+            seen,
+        )
+    if not isinstance(resolved, (ArrayObject, list, tuple)) or not resolved:
+        return False
+    target = resolved[0]
+    marker = _reference_marker(target)
+    if marker in deleted_references:
+        return True
+    if isinstance(target, (int, NumberObject)) and not isinstance(target, bool):
+        return None
+    return False
+
+
+def _prune_deleted_form_fields(
+    writer: PdfWriter,
+    pages: list[DictionaryObject],
+    deleted_indices: set[int],
+    deleted_references: set[tuple[int, int]],
+) -> None:
+    form_value = writer.root_object.get("/AcroForm")
+    if form_value is None:
+        return
+    form = form_value.get_object() if hasattr(form_value, "get_object") else form_value
+    if not isinstance(form, DictionaryObject):
+        raise _invalid("Das PDF enthält ein ungültiges Formular.")
+    if form.get("/XFA") is not None:
+        raise _conflict(
+            "PDF-Seiten mit einem XFA-Formular können nicht sicher gelöscht werden."
+        )
+
+    deleted_widgets: set[tuple[int, int]] = set()
+    for page_index in deleted_indices:
+        for reference in _page_annotation_references(pages[page_index]):
+            annotation = reference.get_object()
+            if isinstance(annotation, DictionaryObject) and annotation.get("/Subtype") == "/Widget":
+                marker = _reference_marker(reference)
+                if marker is not None:
+                    deleted_widgets.add(marker)
+
+    fields_value = form.get("/Fields", ArrayObject())
+    fields = fields_value.get_object() if hasattr(fields_value, "get_object") else fields_value
+    if not isinstance(fields, (ArrayObject, list, tuple)):
+        raise _invalid("Das PDF enthält ein ungültiges Formular.")
+    removed_fields: set[tuple[int, int]] = set()
+    kept_fields = ArrayObject(
+        reference
+        for reference in fields
+        if _prune_form_field(
+            reference,
+            deleted_references,
+            deleted_widgets,
+            removed_fields,
+            set(),
+        )
+    )
+    form[NameObject("/Fields")] = kept_fields
+
+    calculation_order = form.get("/CO")
+    calculation_order = (
+        calculation_order.get_object()
+        if hasattr(calculation_order, "get_object")
+        else calculation_order
+    )
+    if isinstance(calculation_order, (ArrayObject, list, tuple)):
+        form[NameObject("/CO")] = ArrayObject(
+            reference
+            for reference in calculation_order
+            if _reference_marker(reference) not in removed_fields
+        )
+
+
+def _prune_form_field(
+    reference: Any,
+    deleted_references: set[tuple[int, int]],
+    deleted_widgets: set[tuple[int, int]],
+    removed_fields: set[tuple[int, int]],
+    visited: set[tuple[int, int]],
+) -> bool:
+    marker = _reference_marker(reference)
+    if marker is not None:
+        if marker in visited:
+            raise _conflict("Das PDF-Formular enthält zyklische Feldverweise.")
+        visited.add(marker)
+    field = reference.get_object() if hasattr(reference, "get_object") else reference
+    if not isinstance(field, DictionaryObject):
+        raise _invalid("Das PDF enthält ein ungültiges Formularfeld.")
+    page_marker = _reference_marker(field.raw_get("/P")) if "/P" in field else None
+    if marker in deleted_widgets or page_marker in deleted_references:
+        if marker is not None:
+            removed_fields.add(marker)
+        return False
+
+    children_value = field.get("/Kids")
+    children = (
+        children_value.get_object()
+        if hasattr(children_value, "get_object")
+        else children_value
+    )
+    if children is None:
+        return True
+    if not isinstance(children, (ArrayObject, list, tuple)):
+        raise _invalid("Das PDF enthält ein ungültiges Formularfeld.")
+    kept_children = ArrayObject(
+        child
+        for child in children
+        if _prune_form_field(
+            child,
+            deleted_references,
+            deleted_widgets,
+            removed_fields,
+            set(visited),
+        )
+    )
+    if kept_children:
+        field[NameObject("/Kids")] = kept_children
+        return True
+    if marker is not None:
+        removed_fields.add(marker)
+    return False
+
+
+def _remove_deleted_open_action(
+    writer: PdfWriter,
+    deleted_references: set[tuple[int, int]],
+) -> None:
+    root = writer.root_object
+    if "/OpenAction" not in root:
+        return
+    action = root.raw_get("/OpenAction")
+    status = _destination_targets_deleted_page(action, deleted_references)
+    if status is None:
+        raise _conflict(
+            "Die Startansicht des PDFs kann beim Löschen einer Seite nicht sicher "
+            "aktualisiert werden."
+        )
+    if status:
+        del root[NameObject("/OpenAction")]
+
+
+def _reference_marker(value: Any) -> tuple[int, int] | None:
+    if isinstance(value, IndirectObject):
+        return value.idnum, value.generation
+    reference = getattr(value, "indirect_reference", None)
+    if isinstance(reference, IndirectObject):
+        return reference.idnum, reference.generation
+    return None
+
+
+def _collect_reachable_object_ids(
+    writer: PdfWriter,
+    deleted_references: set[tuple[int, int]],
+) -> set[int]:
+    stack = [writer.root_object, writer._info, writer._ID]
+    reachable_objects: set[int] = set()
+    visited_references: set[tuple[int, int]] = set()
+    visited_objects: set[int] = set()
+    while stack:
+        current = stack.pop()
+        if current is None:
+            continue
+        marker = _reference_marker(current)
+        if marker in deleted_references:
+            raise _conflict(
+                "Das PDF enthält nicht sicher unterstützte Verweise auf eine gelöschte Seite."
+            )
+        reference = (
+            current
+            if isinstance(current, IndirectObject)
+            else getattr(current, "indirect_reference", None)
+        )
+        if (
+            isinstance(reference, IndirectObject)
+            and reference.pdf is writer
+            and 1 <= reference.idnum <= len(writer._objects)
+        ):
+            reachable_objects.add(reference.idnum)
+        if isinstance(current, IndirectObject):
+            if marker is not None:
+                if marker in visited_references:
+                    continue
+                visited_references.add(marker)
+            current = current.get_object()
+        if isinstance(current, DictionaryObject):
+            object_id = id(current)
+            if object_id in visited_objects:
+                continue
+            visited_objects.add(object_id)
+            stack.extend(current.values())
+        elif isinstance(current, (ArrayObject, list, tuple)):
+            object_id = id(current)
+            if object_id in visited_objects:
+                continue
+            visited_objects.add(object_id)
+            stack.extend(current)
+    return reachable_objects
 
 
 def _render_current_annotations(
