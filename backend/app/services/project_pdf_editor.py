@@ -645,7 +645,10 @@ def _collect_reachable_object_ids(
     writer: PdfWriter,
     deleted_references: set[tuple[int, int]],
 ) -> set[int]:
-    stack = [writer.root_object, writer._info, writer._ID]
+    # pypdf 7 renamed the optional trailer /ID storage. Keep it as a root
+    # whenever present so cleanup also preserves indirect identifiers.
+    identifiers = getattr(writer, "_file_identifiers", getattr(writer, "_ID", None))
+    stack = [writer.root_object, writer._info, identifiers]
     reachable_objects: set[int] = set()
     visited_references: set[tuple[int, int]] = set()
     visited_objects: set[int] = set()

@@ -270,13 +270,14 @@ def test_deleted_page_content_is_not_left_as_an_unreferenced_pdf_object():
 def test_page_deletion_preserves_document_metadata_objects():
     writer = PdfWriter(clone_from=PdfReader(BytesIO(_base_pdf(pages=2))))
     writer.add_metadata({"/Title": "Plan mit Löschung", "/BEGTest": "Metadatenwert"})
+    writer.generate_file_identifiers()
+    original = _write(writer)
 
-    reader = PdfReader(
-        BytesIO(render_pdf(_write(writer), [], False, deleted_pages=[2]))
-    )
+    reader = PdfReader(BytesIO(render_pdf(original, [], False, deleted_pages=[2])))
 
     assert reader.metadata.title == "Plan mit Löschung"
     assert reader.metadata["/BEGTest"] == "Metadatenwert"
+    assert reader.trailer["/ID"][0] == PdfReader(BytesIO(original)).trailer["/ID"][0]
 
 
 def test_page_deletion_removes_only_links_targeting_deleted_pages():
@@ -330,7 +331,7 @@ def test_page_deletion_keeps_or_prunes_form_fields_with_their_page(field_page, i
 
 def test_page_deletion_blocks_unhandled_catalog_references_to_deleted_page():
     writer = PdfWriter(clone_from=PdfReader(BytesIO(_base_pdf(pages=2))))
-    writer.add_outline_item("Gelöschte Seite", 1)
+    writer.add_outline_item(title="Gelöschte Seite", page_number=1)
 
     with pytest.raises(HTTPException) as raised:
         render_pdf(_write(writer), [], False, deleted_pages=[2])
