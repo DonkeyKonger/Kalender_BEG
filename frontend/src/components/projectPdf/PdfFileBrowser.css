@@ -37,7 +37,7 @@
   padding: 8px 10px;
   gap: 8px;
   border: 1px solid var(--pp-border);
-  border-radius: 5px;
+  border-radius: 0;
   background: white;
 }
 .pp-files .pp-files-site strong, .pp-files nav button {
@@ -49,7 +49,7 @@
 .pp-files-site strong { flex: 1; }
 .pp-files nav { flex-wrap: wrap; padding: 7px 8px; }
 .pp-files nav span { min-width: 0; max-width: 100%; }
-.pp-files nav button { color: #1b5b9e; padding: 4px 5px; }
+.pp-files nav button { color: #1b5b9e; padding: 4px 5px; border-radius: 0; }
 .pp-files nav button:disabled { cursor: default; color: var(--pp-ink); font-weight: 600; opacity: 1; }
 .pp-files .lucide-chevron-right { color: #879cb4; }
 .pp-files nav .lucide-chevron-right { width: 12px; }
@@ -66,7 +66,7 @@
   font: inherit;
   outline: none;
 }
-.pp-files-search button { margin-right: -6px; }
+.pp-files-search button { margin-right: -6px; border-radius: 0; }
 .pp-files-list {
   flex: 1;
   min-height: 90px;
