@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   closeTab, documentKey, hasChanges, mapAttachments, openPdfWindow, pdfFolderChannel, PDF_WINDOW_READY,
-  rememberTab, restoreEditor, tabChanged,
+  forwardPdfToWindow, receivePdfRequests, rememberTab, restoreEditor, tabChanged,
 } from "../src/components/projectPdf/pdfWindow.ts";
 
 test("one clone retains saved references, draft, history and reused PDFs without copying PDF.js workers", async () => {
@@ -90,15 +90,23 @@ test("closing other tabs keeps the live editor, closing the active one picks its
 
 function calendar(t) {
   const previous = globalThis.window;
-  const popup = { closed: false, close() { this.closed = true; } };
+  const popup = { closed: false, close() { this.closed = true; }, focus: t.mock.fn() };
   const origin = "https://calendar.test";
+  const storage = new Map();
   const win = Object.assign(new EventTarget(), {
-    location: { origin }, setInterval, clearInterval, open: t.mock.fn(() => popup),
+    location: { origin }, setInterval, clearInterval, setTimeout, clearTimeout,
+    open: t.mock.fn(() => popup), focus: t.mock.fn(),
+    localStorage: {
+      getItem: key => storage.get(key) ?? null,
+      setItem: (key, value) => storage.set(key, value),
+      removeItem: key => storage.delete(key),
+    },
   });
   globalThis.window = win;
   const controller = new AbortController();
   t.after(() => {
     controller.abort();
+    win.dispatchEvent(new Event("pagehide"));
     if (previous === undefined) delete globalThis.window;
     else globalThis.window = previous;
   });
@@ -110,8 +118,86 @@ function calendar(t) {
     }));
     return port;
   }
-  return { win, popup, connect, controller, state };
+  return { win, popup, connect, controller, state, storage };
 }
+
+test("calendar forwards multiple documents to the detached viewer and falls back when it closes", async t => {
+  const { win, popup, connect, controller, state, storage } = calendar(t);
+  const received = [];
+  const first = exampleTab("third").document;
+  const second = { ...exampleTab("fourth", 2).document, parentId: "level2", folderPath: [{ id: "level2", name: "Pläne" }] };
+  assert.equal(await forwardPdfToWindow(first), false);
+  const pending = openPdfWindow(state, controller.signal);
+  const port = connect();
+  receivePdfRequests(7, doc => received.push(doc));
+  port.onmessage({ data: "opened" });
+  await pending;
+  controller.abort();
+  assert.deepEqual(await Promise.all([forwardPdfToWindow(first), forwardPdfToWindow(second)]), [true, true]);
+  assert.deepEqual(received, [first, second]);
+  assert.equal(popup.focus.mock.callCount(), 2);
+  assert.equal(win.open.mock.callCount(), 1);
+  assert.doesNotMatch(JSON.stringify([...storage]), /third|fourth|level2|Plan.pdf/);
+  popup.close();
+  assert.equal(await forwardPdfToWindow(first), false);
+  assert.equal(storage.size, 0);
+});
+
+test("only the current viewer of this user receives requests, even without an opener reference", async t => {
+  const { win, storage } = calendar(t);
+  const doc = exampleTab("c").document;
+  const older = t.mock.fn();
+  const current = t.mock.fn();
+  const oldDispose = receivePdfRequests(7, older);
+  receivePdfRequests(7, current);
+  oldDispose();
+  assert.equal(await forwardPdfToWindow({ ...doc, userId: 99 }), false);
+  assert.equal(await forwardPdfToWindow(doc), true);
+  assert.equal(current.mock.callCount(), 1);
+  assert.equal(older.mock.callCount(), 0);
+  win.dispatchEvent(new Event("pagehide"));
+  assert.equal(storage.size, 0);
+  assert.equal(await forwardPdfToWindow(doc), false);
+});
+
+test("the viewer ignores expired requests and documents from another account", async t => {
+  const { storage } = calendar(t);
+  const doc = exampleTab("a").document;
+  const received = [];
+  receivePdfRequests(7, next => received.push(next));
+  const channel = new BroadcastChannel([...storage.values()][0]);
+  t.after(() => channel.close());
+  const send = (document, expires) => channel.postMessage({ type: "open", request: "test", document, expires });
+  send(doc, Date.now() - 1);
+  send({ ...doc, userId: 99 }, Date.now() + 5000);
+  const next = exampleTab("b").document;
+  assert.equal(await forwardPdfToWindow(next), true);
+  assert.deepEqual(received, [next]);
+});
+
+test("the calendar keeps its built-in viewer if storage is blocked", async t => {
+  const { win } = calendar(t);
+  Object.defineProperty(win, "localStorage", { get() { throw new Error("blocked"); } });
+  assert.equal(receivePdfRequests(7, () => {}), undefined);
+  assert.equal(await forwardPdfToWindow(exampleTab("a").document), false);
+});
+
+test("an unresponsive viewer cannot swallow an open request or unregister a replacement", async t => {
+  const { win, storage } = calendar(t);
+  const doc = exampleTab("c").document;
+  let expire;
+  win.setTimeout = cb => { expire = cb; return 1; };
+  const dispose = receivePdfRequests(7, () => {});
+  const [key, address] = [...storage][0];
+  dispose();
+  storage.set(key, address);
+  const stale = forwardPdfToWindow(doc);
+  receivePdfRequests(7, () => {});
+  expire();
+  assert.equal(await stale, false);
+  assert.notEqual(storage.get(key), address);
+  assert.equal(storage.size, 1);
+});
 
 test("only the correct same-origin window receives the document and must acknowledge it", async t => {
   const { win, popup, connect, controller, state } = calendar(t);

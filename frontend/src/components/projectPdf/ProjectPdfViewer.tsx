@@ -6,7 +6,7 @@ import { defaults, isNote, preferencesFor, selectedTextMarks, type Preferences, 
 import { appendPdfs, changeDraft, changePage, editor, finishDraft, historyStep, NOTE_OVERFLOW_MESSAGE, record, remove, replace, type Draft, type Editor, type PageChange } from "./editor";
 import { pageUpdate } from "./pageLayout";
 import {
-  closeTab, documentKey, hasChanges, mapAttachments, openPdfWindow, rememberTab, restoreEditor,
+  closeTab, documentKey, hasChanges, mapAttachments, openPdfWindow, receivePdfRequests, rememberTab, restoreEditor,
   tabChanged, tabLocation, type PdfDocument, type PdfWindowState, type ViewerSource,
 } from "./pdfWindow";
 import { PdfFileBrowser } from "./PdfFileBrowser";
@@ -66,17 +66,25 @@ export default function ProjectPdfViewer({ initial, onWindowReady, onSaved, onCl
   });
   const active = state.tabs[state.active].document;
   const [focusTab, setFocusTab] = useState(false);
+  // Keep the inbox alive while switching between keyed editors.
+  const [requests, setRequests] = useState<PdfDocument[]>([]);
+  const detached = !!onWindowReady;
+  useLayoutEffect(() => {
+    if (detached) return receivePdfRequests(state.userId, next => setRequests(queue => [...queue, next]));
+  }, [detached, state.userId]);
   useEffect(() => {
-    if (onWindowReady) document.title = active.item.name;
-  }, [onWindowReady, active.item.name]);
+    if (detached) document.title = active.item.name;
+  }, [detached, active.item.name]);
 
   return <PdfEditor key={documentKey(active)} state={state} focusTab={focusTab}
+    requested={requests[0]} onConsume={() => setRequests(queue => queue.slice(1))}
     onChange={(next, keyboard = false) => { setFocusTab(keyboard); setState(next); }}
     onWindowReady={onWindowReady} onClose={onClose} onSaved={saved => onSaved(saved, active)} />;
 }
 
-function PdfEditor({ state, focusTab, onChange, onWindowReady, onSaved, onClose }: Pick<ViewerProps, "onWindowReady" | "onClose"> & {
+function PdfEditor({ state, focusTab, requested, onConsume, onChange, onWindowReady, onSaved, onClose }: Pick<ViewerProps, "onWindowReady" | "onClose"> & {
   state: PdfWindowState; focusTab: boolean; onChange: (state: PdfWindowState, keyboard?: boolean) => void;
+  requested?: PdfDocument; onConsume: () => void;
   onSaved: (saved: ProjectFolderDocumentItem) => void;
 }) {
   const { document: active, snapshot: initial } = state.tabs[state.active];
@@ -290,6 +298,13 @@ function PdfEditor({ state, focusTab, onChange, onWindowReady, onSaved, onClose 
       setSwitching(null);
     }
   }
+
+  useEffect(() => {
+    // Let the current operation finish before capturing its edits and position.
+    if (!requested || busy || (!count && !error)) return;
+    onConsume();
+    void openDocument(requested);
+  });
 
   async function detach() {
     if (onWindowReady || !source || !count || busy || ocr.progress) return;

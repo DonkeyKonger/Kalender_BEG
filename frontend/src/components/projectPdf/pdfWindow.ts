@@ -81,6 +81,94 @@ export async function restoreEditor(edit: Editor<File>, read: (files: File[]) =>
 export const PDF_WINDOW_READY = "project-pdf-window-ready";
 const failed = "Der Fensterwechsel ist fehlgeschlagen. Die aktuelle Ansicht bleibt hier geöffnet.";
 
+// Only an opaque address is shared across calendar tabs and reloads. The
+// Window reference lets the original calendar request focus during the click.
+const viewerKey = (userId: number) => `kb_project_pdf_window:${userId}`;
+let detached: { address: string; popup: WeakRef<Window> } | undefined;
+
+function viewerAddress(userId: number) {
+  try {
+    const key = viewerKey(userId);
+    const address = window.localStorage.getItem(key);
+    return address?.startsWith(key + ":") ? address : null;
+  } catch {
+    return null;
+  }
+}
+
+function forgetViewer(userId: number, address: string) {
+  if (detached?.address === address) detached = undefined;
+  if (viewerAddress(userId) === address) window.localStorage.removeItem(viewerKey(userId));
+}
+
+function viewerChannel(address: string) {
+  try { return new BroadcastChannel(address); }
+  catch { return null; } // Restricted browser context: keep the embedded viewer available.
+}
+
+type ViewerMessage =
+  | { type: "open"; request: string; document: PdfDocument; expires: number }
+  | { type: "accepted"; request: string };
+
+export function receivePdfRequests(userId: number, enqueue: (document: PdfDocument) => void) {
+  if (!globalThis.crypto?.randomUUID) return;
+  const address = viewerKey(userId) + ":" + crypto.randomUUID();
+  const channel = viewerChannel(address);
+  if (!channel) return;
+  try {
+    window.localStorage.setItem(viewerKey(userId), address);
+  } catch {
+    channel.close();
+    return;
+  }
+  channel.onmessage = ({ data }: MessageEvent<ViewerMessage>) => {
+    if (data?.type !== "open" || data.document?.userId !== userId || !data.expires || Date.now() >= data.expires) return;
+    // Acknowledge queueing immediately, even during a slow download or save.
+    enqueue(data.document);
+    channel.postMessage({ type: "accepted", request: data.request });
+    window.focus();
+  };
+  const dispose = () => {
+    window.removeEventListener("pagehide", dispose);
+    channel.close();
+    forgetViewer(userId, address);
+  };
+  window.addEventListener("pagehide", dispose);
+  return dispose;
+}
+
+export async function forwardPdfToWindow(document: PdfDocument): Promise<boolean> {
+  const address = viewerAddress(document.userId);
+  if (!address || !globalThis.crypto?.randomUUID) return false;
+  const popup = detached?.address === address ? detached.popup.deref() : undefined;
+  if (popup) {
+    if (popup.closed) {
+      forgetViewer(document.userId, address);
+      return false;
+    }
+    try { popup.focus(); }
+    catch { /* The browser may refuse focus while still allowing communication. */ }
+  }
+  const channel = viewerChannel(address);
+  if (!channel) return false;
+  const request = crypto.randomUUID();
+  const timeout = 1500;
+  return new Promise<boolean>(resolve => {
+    const timer = window.setTimeout(() => {
+      channel.close();
+      forgetViewer(document.userId, address);
+      resolve(false);
+    }, timeout);
+    channel.onmessage = ({ data }: MessageEvent<ViewerMessage>) => {
+      if (data?.type !== "accepted" || data.request !== request) return;
+      window.clearTimeout(timer);
+      channel.close();
+      resolve(true);
+    };
+    channel.postMessage({ type: "open", request, document, expires: Date.now() + timeout });
+  });
+}
+
 export function openPdfWindow(state: PdfWindowState, signal: AbortSignal): Promise<void> {
   // Open synchronously during the click. No project data or credentials in the URL.
   return new Promise<void>((resolve, reject) => {
@@ -95,8 +183,11 @@ export function openPdfWindow(state: PdfWindowState, signal: AbortSignal): Promi
       window.removeEventListener("message", connect);
       signal.removeEventListener("abort", cancel);
       port?.close();
-      if (success && !popup.closed) resolve();
-      else {
+      if (success && !popup.closed) {
+        const address = viewerAddress(state.userId);
+        if (address) detached = { address, popup: new WeakRef(popup) };
+        resolve();
+      } else {
         popup.close();
         reject(new Error(failed));
       }

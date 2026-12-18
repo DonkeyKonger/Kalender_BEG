@@ -5,7 +5,7 @@ import { KiloPositionDialog } from "../components/KiloPositionDialog";
 import "../components/MaterialOrderEntry.css";
 import { ProjectFolderAccessMenu, type FolderAccessMenuTarget } from "../components/ProjectFolderAccessMenu";
 import { ProjectDocumentFilename } from "../components/ProjectDocumentFilename";
-import { pdfFolderChannel } from "../components/projectPdf/pdfWindow";
+import { forwardPdfToWindow, pdfFolderChannel, type PdfDocument } from "../components/projectPdf/pdfWindow";
 import { ProjectFolderPhotoGrid } from "../components/ProjectFolderPhotoGrid";
 import { useProjectDocumentDrag, type ProjectDocumentDrag } from "./useProjectDocumentDrag";
 import { applyDocumentMoves, PROJECT_DOCUMENT_DRAG_TYPE } from "../lib/projectDocumentMove";
@@ -2746,7 +2746,7 @@ function ProjectFolderDocumentBrowser({
   const folderNavigationPendingRef = useRef(false);
   const [folderNavigationError, setFolderNavigationError] = useState<string | null>(null);
   const [openingItemId, setOpeningItemId] = useState<string | null>(null);
-  const [pdfFile, setPdfFile] = useState<ProjectFolderDocumentItem | null>(null);
+  const [pdfFile, setPdfFile] = useState<PdfDocument | null>(null);
   const [downloadingItemId, setDownloadingItemId] = useState<string | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
@@ -2823,9 +2823,20 @@ function ProjectFolderDocumentBrowser({
       return;
     }
     setOpenError(null);
-    if (canEditMainPage(user, "sites") && window.matchMedia("(min-width: 900px)").matches
+    if (user && canEditMainPage(user, "sites") && window.matchMedia("(min-width: 900px)").matches
       && !item.is_folder && (getProjectDocumentKind(item) === "pdf" || /\.pdf$/i.test(item.name))) {
-      setPdfFile(item);
+      const pdf: PdfDocument = {
+        userId: user.id, siteId, projectLabel, ...currentLocation,
+        item: { id: item.id, name: item.name },
+        folderPath: [{ id: folder.folder_key, name: `${folder.sort_order}. ${folder.name}` },
+          ...folderStack.map(level => ({ id: level.itemId, name: level.name }))],
+      };
+      setOpeningItemId(item.id);
+      const forwarded = await forwardPdfToWindow(pdf);
+      if (browserMountedRef.current) {
+        setOpeningItemId(current => current === item.id ? null : current);
+        if (!forwarded) setPdfFile(pdf);
+      }
       return;
     }
     setOpeningItemId(item.id);
@@ -3164,13 +3175,10 @@ function ProjectFolderDocumentBrowser({
       {downloadError ? <div className="project-record-empty-state is-error"><strong>{downloadError}</strong></div> : null}
       {deleteError ? <div className="project-record-empty-state is-error" role="alert"><strong>{deleteError}</strong></div> : null}
       {deleteMessage ? <div className="project-record-empty-state is-success" role="status">{deleteMessage}</div> : null}
-      {pdfFile && user && createPortal(
+      {pdfFile && user?.id === pdfFile.userId && createPortal(
         <Suspense fallback={<div role="status" className="project-record-empty-state">PDF wird geöffnet …</div>}>
-          <ProjectPdfViewer key={`${user.id}:${pdfFile.id}`} userId={user.id} siteId={siteId} folderKey={folder.folder_key} item={pdfFile}
-            projectLabel={projectLabel}
-            folderPath={[{ id: folder.folder_key, name: `${folder.sort_order}. ${folder.name}` },
-              ...folderStack.map(level => ({ id: level.itemId, name: level.name }))]}
-            parentId={currentLocation.parentId} onClose={() => setPdfFile(null)}
+          <ProjectPdfViewer key={`${pdfFile.userId}:${pdfFile.item.id}`} {...pdfFile}
+            onClose={() => setPdfFile(null)}
             onSaved={(saved, active) => {
               if (active.siteId === siteId && active.folderKey === folder.folder_key) {
                 applyPdfSave(saved, active.item.id, active.parentId);
