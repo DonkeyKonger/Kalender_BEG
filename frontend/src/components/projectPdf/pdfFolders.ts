@@ -31,9 +31,9 @@ export async function readActiveSites(signal: AbortSignal) {
 }
 
 // The first level is the calendar's folder key. Only deeper levels have SharePoint item IDs.
-export function browserDocument(userId: number, siteId: number, path: Path, file: ProjectFolderDocumentItem): PdfDocument {
+export function browserDocument(userId: number, site: SiteSummary, path: Path, file: ProjectFolderDocumentItem): PdfDocument {
   return {
-    userId, siteId, folderKey: path[0].id, folderPath: path,
+    userId, siteId: site.id, projectLabel: siteLabel(site), folderKey: path[0].id, folderPath: path,
     parentId: path.length > 1 ? path[path.length - 1].id : null,
     item: { id: file.id, name: file.name },
   };

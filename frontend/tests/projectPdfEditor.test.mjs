@@ -205,10 +205,11 @@ test("the browser requests only the active site's selected folder, including arb
   const path = [roots[1], child, { id: "deep", name: "Details" }];
   const [entry] = await folders.readFolder(2, path, signal);
   assert.deepEqual(calls.slice(1), [[2, "drawings", signal], [2, "drawings", "deep", signal]]);
-  assert.deepEqual(folders.browserDocument(5, 2, path, entry.file), {
-    userId: 5, siteId: 2, folderKey: "drawings", folderPath: path, parentId: "deep", item: file,
+  const site = { id: 2, site_number: "8007", name: "Klinik" };
+  assert.deepEqual(folders.browserDocument(5, site, path, entry.file), {
+    userId: 5, siteId: 2, projectLabel: "8007 · Klinik", folderKey: "drawings", folderPath: path, parentId: "deep", item: file,
   });
-  assert.equal(folders.browserDocument(5, 2, [roots[1]], file).parentId, null);
+  assert.equal(folders.browserDocument(5, site, [roots[1]], file).parentId, null);
 });
 
 test("file browser sits immediately left of pages and the two panels are mutually exclusive", () => {

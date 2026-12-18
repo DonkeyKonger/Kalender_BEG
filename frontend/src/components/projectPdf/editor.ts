@@ -16,7 +16,7 @@ export type Editor<A = PdfAttachment> = Snapshot<A> & {
   draft: Draft | null;
 };
 
-export function editor(items: Annotation[], attachments: PdfAttachment[] = [], layout?: PageEntry[]): Editor {
+export function editor<A = PdfAttachment>(items: Annotation[], attachments: A[] = [], layout?: PageEntry[]): Editor<A> {
   return { items, attachments, layout, undo: [], redo: [], selected: -1, draft: null };
 }
 

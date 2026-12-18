@@ -12,9 +12,10 @@ export type ViewerSource = PdfSource & { savedAttachments?: number; savedLayout?
 export type PdfLocation = { userId: number; siteId: number; folderKey: string; parentId: string | null };
 export type PdfDocument = PdfLocation & {
   item: Pick<ProjectFolderDocumentItem, "id" | "name">;
+  projectLabel: string;
   folderPath: { id: string; name: string }[];
 };
-export type PdfWindowState = PdfDocument & {
+export type PdfSnapshot = {
   source: ViewerSource;
   preview: { file: PdfSource; version: Version } | null;
   edit: Editor<File>;
@@ -27,6 +28,41 @@ export type PdfWindowState = PdfDocument & {
   tool: Tool;
   prefs: Preferences;
 };
+
+export type PdfTab = { document: PdfDocument; snapshot?: PdfSnapshot };
+export type PdfWindowState = { userId: number; tabs: PdfTab[]; active: number };
+
+export function documentKey({ siteId, folderKey, item }: PdfDocument) {
+  return JSON.stringify([siteId, folderKey, item.id]);
+}
+
+export function tabLocation({ projectLabel, folderPath }: PdfDocument) {
+  return [projectLabel, ...folderPath.map(level => level.name)].join(" / ");
+}
+
+export function hasChanges(source: ViewerSource, edit: Editor<unknown>) {
+  return edit.attachments.length > (source.savedAttachments ?? 0) || edit.layout !== source.savedLayout ||
+    source.annotations !== edit.items || !!edit.draft;
+}
+
+export function tabChanged({ snapshot }: PdfTab) {
+  return !!snapshot && hasChanges(snapshot.source, snapshot.edit);
+}
+
+// Keep the original buffers and shared undo baselines. Only the active editor
+// owns PDF.js workers, canvases and listeners.
+export function rememberTab(state: PdfWindowState, snapshot: PdfSnapshot): PdfWindowState {
+  const tabs = state.tabs.slice();
+  tabs[state.active] = { document: tabs[state.active].document, snapshot };
+  return { ...state, tabs };
+}
+
+export function closeTab(state: PdfWindowState, index: number): PdfWindowState | null {
+  if (state.tabs.length === 1) return null;
+  const tabs = state.tabs.filter((_, i) => i !== index);
+  const active = index < state.active ? state.active - 1 : Math.min(state.active, tabs.length - 1);
+  return { ...state, tabs, active };
+}
 
 // PDF.js workers are window-specific. Pass only Files, keeping shared arrays
 // intact across undo, redo and the saved baseline used for dirty checking.
@@ -43,7 +79,7 @@ export async function restoreEditor(edit: Editor<File>, read: (files: File[]) =>
 }
 
 export const PDF_WINDOW_READY = "project-pdf-window-ready";
-const failed = "Die PDF konnte nicht ins neue Fenster übernommen werden. Sie bleibt hier geöffnet.";
+const failed = "Der Fensterwechsel ist fehlgeschlagen. Die aktuelle Ansicht bleibt hier geöffnet.";
 
 export function openPdfWindow(state: PdfWindowState, signal: AbortSignal): Promise<void> {
   // Open synchronously during the click. No project data or credentials in the URL.

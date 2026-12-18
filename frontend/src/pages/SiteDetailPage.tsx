@@ -3167,6 +3167,7 @@ function ProjectFolderDocumentBrowser({
       {pdfFile && user && createPortal(
         <Suspense fallback={<div role="status" className="project-record-empty-state">PDF wird geöffnet …</div>}>
           <ProjectPdfViewer key={`${user.id}:${pdfFile.id}`} userId={user.id} siteId={siteId} folderKey={folder.folder_key} item={pdfFile}
+            projectLabel={projectLabel}
             folderPath={[{ id: folder.folder_key, name: `${folder.sort_order}. ${folder.name}` },
               ...folderStack.map(level => ({ id: level.itemId, name: level.name }))]}
             parentId={currentLocation.parentId} onClose={() => setPdfFile(null)}

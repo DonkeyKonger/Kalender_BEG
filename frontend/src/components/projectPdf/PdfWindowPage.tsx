@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "../../auth/AuthContext";
-import { PDF_WINDOW_READY, pdfFolderChannel, type PdfWindowState } from "./pdfWindow";
+import { PDF_WINDOW_READY, pdfFolderChannel, type PdfDocument, type PdfWindowState } from "./pdfWindow";
 import ProjectPdfViewer from "./ProjectPdfViewer";
 
 export default function PdfWindowPage() {
   const { user } = useAuth();
   const userId = user?.id;
-  const [state, setState] = useState<PdfWindowState | null>(null);
+  const [start, setStart] = useState<{ document: PdfDocument; initial?: PdfWindowState } | null>(null);
   const [closed, setClosed] = useState(false);
   const [missing, setMissing] = useState(!window.opener);
   const reply = useRef<MessagePort | null>(null);
@@ -19,13 +19,15 @@ export default function PdfWindowPage() {
     // StrictMode can mount twice. Only send the live port to the opening window.
     const start = window.setTimeout(() => {
       port1.onmessage = ({ data }: MessageEvent<PdfWindowState>) => {
-        if (data.userId !== userId) return;
+        if (data.userId !== userId || !data.tabs?.[data.active]?.snapshot ||
+            data.tabs.some(tab => tab.document.userId !== userId)) return;
         window.clearTimeout(timeout);
         window.opener = null;
         port1.onmessage = null;
         reply.current = port1;
-        document.title = data.item.name;
-        setState(data);
+        const active = data.tabs[data.active].document;
+        document.title = active.item.name;
+        setStart({ document: active, initial: data });
       };
       opener.postMessage({ type: PDF_WINDOW_READY, userId }, window.location.origin, [port2]);
     }, 0);
@@ -51,13 +53,15 @@ export default function PdfWindowPage() {
   }, [closed]);
 
   if (closed) return <div className="screen-state">Dieses Fenster kann geschlossen werden.</div>;
-  if (!state) return <div className="screen-state" role="status">
+  if (!start) return <div className="screen-state" role="status">
     {missing ? "Bitte öffne die PDF erneut über die Projektdateien im Kalender." : "PDF wird übernommen …"}
   </div>;
 
-  return <ProjectPdfViewer userId={state.userId} siteId={state.siteId} folderKey={state.folderKey}
-    parentId={state.parentId} folderPath={state.folderPath} item={state.item} initial={state}
+  return <ProjectPdfViewer {...start.document} initial={start.initial}
     onWindowReady={success => {
+      if (!reply.current) return;
+      // Let closed tabs release their PDF buffers after the viewer takes over.
+      setStart({ document: start.document });
       reply.current?.postMessage(success ? "opened" : "failed");
       reply.current?.close();
       reply.current = null;

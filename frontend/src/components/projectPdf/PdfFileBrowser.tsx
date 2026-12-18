@@ -126,7 +126,7 @@ export function PdfFileBrowser({ active, busy, onOpen, onClose }: Props) {
           aria-current={current ? "true" : undefined} disabled={!pdf && !!downloading} onClick={() => {
             if (current) return onClose();
             if (!pdf) return void download(file);
-            onOpen(browserDocument(active.userId, siteId, path, file));
+            if (site) onOpen(browserDocument(active.userId, site, path, file));
           }}>
           {pdf ? <FileText /> : <File />}
           <span>{name}<small>{[current ? "Geöffnet" : "", size].filter(Boolean).join(" · ")}</small></span>

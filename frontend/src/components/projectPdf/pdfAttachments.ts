@@ -64,13 +64,15 @@ export function usePdfAttachments({ attachments, redo }: Editor) {
     void Promise.allSettled(tasks).then(() => current?.destroy());
   }, []);
 
-  return useCallback(async (files: File[]) => {
+  return useCallback(async (files: File[], signal?: AbortSignal) => {
     const pdfjs = await loadCompatiblePdfJs();
+    signal?.throwIfAborted();
     const current = worker.current ??= new pdfjs.PDFWorker();
     const added: PdfAttachment[] = [];
     try {
       for (const file of files) {
         added.push(await openFile(file, pdfjs, current));
+        signal?.throwIfAborted();
       }
       return added;
     } catch (error) {

@@ -10,7 +10,7 @@ import { parsePlanScale, planScales, scaleLabel } from "./measurement";
 import type { OcrProgress } from "./ocrLayout";
 
 type Props = {
-  fileName: string; dirty: boolean; busy: boolean; ready: boolean;
+  tabs: ReactNode; dirty: boolean; busy: boolean; ready: boolean;
   canUndo: boolean; canRedo: boolean; versionsOpen: boolean; preview: boolean;
   onClose: () => void; onSave: (flatten: boolean) => void; onVersions: () => void;
   printing: boolean; onPrint: () => void;
@@ -32,7 +32,7 @@ const shapes = [
 const paper = [["Transparent", null], ["Weiß", "#ffffff"], ...markers] as const;
 const colors = [["Schwarz", "#000000"], ["Weiß", "#ffffff"], ...inks, ...markers.slice(0, 4)] as const;
 
-function Popover({ name, label, title, content, active, disabled, children, align = "left" }: {
+export function Popover({ name, label, title, content, active, disabled, children, align = "left" }: {
   name: string; label: string; title?: string; content: ReactNode; active?: boolean; disabled?: boolean;
   children: ReactNode; align?: "left" | "right";
 }) {
@@ -134,9 +134,7 @@ export function PdfToolbar(p: Props) {
         <button type="button" disabled={p.busy} onClick={p.onClose} aria-label="Zurück zu Projektdateien"><ArrowLeft />Projektdateien</button>
         <i />
       </>}
-      <FileText className="pp-file" /><strong title={p.fileName}>{p.fileName}</strong>
-      {p.dirty && <span className="pp-edited" title="Ungespeicherte Änderungen">Bearbeitet</span>}
-      <div className="pp-spacer" />
+      {p.tabs}
       <button type="button" title="Rückgängig" aria-label="Rückgängig" disabled={!p.canUndo} onClick={p.onUndo}><Undo2 /></button>
       <button type="button" title="Wiederholen" aria-label="Wiederholen" disabled={!p.canRedo} onClick={p.onRedo}><Redo2 /></button>
       <i />

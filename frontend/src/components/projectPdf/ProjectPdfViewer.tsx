@@ -5,8 +5,12 @@ import type { ProjectFolderDocumentItem } from "../../types/site";
 import { defaults, isNote, preferencesFor, selectedTextMarks, type Preferences, type Tool } from "./annotations";
 import { appendPdfs, changeDraft, changePage, editor, finishDraft, historyStep, NOTE_OVERFLOW_MESSAGE, record, remove, replace, type Draft, type Editor, type PageChange } from "./editor";
 import { pageUpdate } from "./pageLayout";
-import { mapAttachments, openPdfWindow, restoreEditor, type PdfDocument, type PdfWindowState, type ViewerSource } from "./pdfWindow";
+import {
+  closeTab, documentKey, hasChanges, mapAttachments, openPdfWindow, rememberTab, restoreEditor,
+  tabChanged, tabLocation, type PdfDocument, type PdfWindowState, type ViewerSource,
+} from "./pdfWindow";
 import { PdfFileBrowser } from "./PdfFileBrowser";
+import { PdfTabs } from "./PdfTabs";
 import { checkAttachments, usePdfAttachments } from "./pdfAttachments";
 import { ocrKey, type OcrPage, type OcrTarget } from "./ocrLayout";
 import { usePdfOcr } from "./usePdfOcr";
@@ -33,8 +37,6 @@ type ViewerProps = PdfDocument & {
   onSaved: (item: ProjectFolderDocumentItem, active: PdfDocument) => void;
 };
 
-type OpenedPdf = { document: PdfDocument; source: PdfSource };
-
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : "Die PDF-Anfrage ist fehlgeschlagen.";
 }
@@ -59,26 +61,30 @@ function formatVersion(v: Version) {
 }
 
 export default function ProjectPdfViewer({ initial, onWindowReady, onSaved, onClose, ...origin }: ViewerProps) {
-  const [opened, setOpened] = useState<OpenedPdf | null>(null);
-  const active = opened?.document ?? origin;
-  const { siteId, folderKey, item } = active;
+  const [state, setState] = useState<PdfWindowState>(() => initial ?? {
+    userId: origin.userId, tabs: [{ document: origin }], active: 0,
+  });
+  const active = state.tabs[state.active].document;
+  const [focusTab, setFocusTab] = useState(false);
   useEffect(() => {
-    if (onWindowReady) document.title = item.name;
-  }, [onWindowReady, item.name]);
+    if (onWindowReady) document.title = active.item.name;
+  }, [onWindowReady, active.item.name]);
 
-  // A new document must never inherit the previous file's history, OCR, workers
-  // or save target. Only replace the editor after the new PDF has loaded.
-  return <PdfEditor key={JSON.stringify([siteId, folderKey, item.id])} {...active}
-    initial={opened ? undefined : initial} loaded={opened?.source} onOpen={setOpened}
+  return <PdfEditor key={documentKey(active)} state={state} focusTab={focusTab}
+    onChange={(next, keyboard = false) => { setFocusTab(keyboard); setState(next); }}
     onWindowReady={onWindowReady} onClose={onClose} onSaved={saved => onSaved(saved, active)} />;
 }
 
-function PdfEditor({ userId, siteId, folderKey, parentId, folderPath, item, initial, loaded, onOpen, onWindowReady, onSaved, onClose }:
-  Omit<ViewerProps, "onSaved"> & { loaded?: PdfSource; onOpen: (next: OpenedPdf) => void; onSaved: (saved: ProjectFolderDocumentItem) => void }) {
+function PdfEditor({ state, focusTab, onChange, onWindowReady, onSaved, onClose }: Pick<ViewerProps, "onWindowReady" | "onClose"> & {
+  state: PdfWindowState; focusTab: boolean; onChange: (state: PdfWindowState, keyboard?: boolean) => void;
+  onSaved: (saved: ProjectFolderDocumentItem) => void;
+}) {
+  const { document: active, snapshot: initial } = state.tabs[state.active];
+  const { userId, siteId, folderKey, item } = active;
   const dialog = useRef<HTMLDialogElement>(null);
   const navigation = useRef<PdfPagesNavigation | null>(null);
   const api = useMemo(() => projectPdfApi(siteId, folderKey, item.id), [siteId, folderKey, item.id]);
-  const [source, setSource] = useState<ViewerSource | null>(loaded ?? null);
+  const [source, setSource] = useState<ViewerSource | null>(null);
   const [filesOpen, setFilesOpen] = useState(false);
   const [switching, setSwitching] = useState<AbortController | null>(null);
   const [preview, setPreview] = useState<{ file: PdfSource; version: Version } | null>(initial?.preview ?? null);
@@ -90,8 +96,9 @@ function PdfEditor({ userId, siteId, folderKey, parentId, folderPath, item, init
   const [working, setBusy] = useState(false);
   const [printing, setPrinting] = useState(false);
   const printRequest = useRef<AbortController | null>(null);
-  const busy = working || printing || !!openingWindow || !!switching;
   const [error, setError] = useState("");
+  const restoring = !!initial && !source && !error;
+  const busy = working || printing || !!openingWindow || !!switching || restoring;
   const [notice, setNotice] = useState("");
   const ocr = usePdfOcr({ userId, siteId, folderKey, itemId: item.id }, setNotice, setError);
   const [reload, setReload] = useState(0);
@@ -112,13 +119,14 @@ function PdfEditor({ userId, siteId, folderKey, parentId, folderPath, item, init
   const [tool, setTool] = useState<Tool>(initial?.tool ?? "highlight");
   const [measureRatio, setMeasureRatio] = useState<number | null>(initial?.measureRatio ?? null);
   const [prefs, setPrefs] = useState(initial?.prefs ?? defaults);
-  const [edit, setEdit] = useState(() => editor(loaded?.annotations ?? []));
+  const [edit, setEdit] = useState(() => editor([]));
   const count = sourceCount && !preview && edit.layout ? edit.layout.length : sourceCount;
   const readAttachments = usePdfAttachments(edit);
   const savedAttachments = source?.savedAttachments ?? 0;
   const hasNewPages = edit.attachments.length > savedAttachments;
   const selected = edit.items[edit.selected];
-  const dirty = Boolean(source && (hasNewPages || edit.layout !== source.savedLayout || source.annotations !== edit.items || edit.draft));
+  const dirty = source ? hasChanges(source, edit) : tabChanged(state.tabs[state.active]);
+  const anyDirty = dirty || state.tabs.some((tab, index) => index !== state.active && tabChanged(tab));
   const canEdit = Boolean(source && !busy && !preview);
   const marking = canEdit && tool === "highlight";
   const activeItems = preview?.file.annotations ?? edit.items;
@@ -141,6 +149,9 @@ function PdfEditor({ userId, siteId, folderKey, parentId, folderPath, item, init
   }, []);
   useEffect(() => () => openingWindow?.abort(), [openingWindow]);
   useEffect(() => () => switching?.abort(), [switching]);
+  useEffect(() => {
+    if (focusTab && !restoring) dialog.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus();
+  }, [focusTab, restoring]);
   useEffect(() => {
     // Closing a popover can put focus on the document body, outside the dialog.
     const modal = dialog.current;
@@ -168,12 +179,11 @@ function PdfEditor({ userId, siteId, folderKey, parentId, folderPath, item, init
     const controller = new AbortController();
     void loadCompatiblePdfJs().catch(() => undefined);
     async function load() {
-      if (loaded && !reload) return;
-      if (initial && !reload) {
+      if (initial) {
         // Let StrictMode discard its first mount before starting any PDF.js workers.
         await Promise.resolve();
         if (controller.signal.aborted) return;
-        const restored = await restoreEditor(initial.edit, readAttachments);
+        const restored = await restoreEditor(initial.edit, files => readAttachments(files, controller.signal));
         if (controller.signal.aborted) return;
         setSource(initial.source);
         setEdit(restored);
@@ -188,7 +198,7 @@ function PdfEditor({ userId, siteId, folderKey, parentId, folderPath, item, init
       if (!controller.signal.aborted) setError(errorText(reason));
     });
     return () => controller.abort();
-  }, [api, reload, initial, loaded, readAttachments]);
+  }, [api, reload, initial, readAttachments]);
   useLayoutEffect(() => {
     if (!initialPage.current || (!count && !error)) return;
     if (count) navigation.current?.goTo(initialPage.current, initial?.center);
@@ -208,27 +218,72 @@ function PdfEditor({ userId, siteId, folderKey, parentId, folderPath, item, init
     return () => controller.abort();
   }, [api, versionsOpen]);
   useEffect(() => {
-    if (!dirty && !busy) return;
+    if (!anyDirty && !busy) return;
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = true; };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty, busy]);
+  }, [anyDirty, busy]);
   useEffect(() => {
     if (!notice) return;
     const timer = window.setTimeout(() => setNotice(""), 5200);
     return () => window.clearTimeout(timer);
   }, [notice]);
 
+  function snapshotTabs() {
+    // A rapid second switch during hydration must retain the full incoming state.
+    if (!source || initialPage.current) return state;
+    return rememberTab(state, {
+      source, preview, edit: mapAttachments(edit, part => part.file),
+      page, center: navigation.current?.centerOfView(page), zoom, thumbnails, measureRatio, prefs, tool,
+      ocrPages: ocr.layers.size ? navigation.current?.sourcePages.map(target => ocr.layers.get(ocrKey(target))) : undefined,
+    });
+  }
+
+  function canLeaveTab() {
+    if (!ocr.progress) return true;
+    if (!window.confirm("Laufende Texterkennung abbrechen und den Tab wechseln? Bereits erkannte Seiten bleiben erhalten.")) return false;
+    ocr.stop();
+    return true;
+  }
+
+  function selectTab(index: number, keyboard = false) {
+    if (busy) return;
+    if (index === state.active) {
+      setFilesOpen(false);
+      return;
+    }
+    if (canLeaveTab()) onChange({ ...snapshotTabs(), active: index }, keyboard);
+  }
+
+  function dismissTab(index: number, keyboard = false) {
+    if (busy) return;
+    const tab = state.tabs[index];
+    if ((index === state.active ? dirty : tabChanged(tab)) &&
+        !window.confirm(`Ungespeicherte Änderungen an „${tab.document.item.name}“ verwerfen und Tab schließen?\n${tabLocation(tab.document)}`)) return;
+    const next = closeTab(state, index);
+    if (next) onChange(next, keyboard);
+    else onClose();
+  }
+
   async function openDocument(next: PdfDocument) {
     if (busy) return;
-    if (dirty && !window.confirm(`Ungespeicherte Änderungen an „${item.name}“ verwerfen und „${next.item.name}“ öffnen?`)) return;
+    const key = documentKey(next);
+    const existing = state.tabs.findIndex(tab => documentKey(tab.document) === key);
+    if (existing >= 0) return selectTab(existing);
+    if (!canLeaveTab()) return;
     const request = new AbortController();
     setSwitching(request);
     setError("");
     setNotice("");
     try {
       const file = await projectPdfApi(next.siteId, next.folderKey, next.item.id).read(request.signal);
-      if (!request.signal.aborted) onOpen({ document: next, source: file });
+      if (request.signal.aborted) return;
+      const current = snapshotTabs();
+      const snapshot = {
+        source: file, preview: null, edit: editor<File>(file.annotations), page: 1, zoom: readPdfZoom(userId),
+        thumbnails: true, measureRatio: null, prefs: defaults, tool: "highlight" as const,
+      };
+      onChange({ ...current, tabs: [...current.tabs, { document: next, snapshot }], active: current.tabs.length });
     } catch (reason) {
       if (!request.signal.aborted) setError(errorText(reason));
     } finally {
@@ -243,12 +298,7 @@ function PdfEditor({ userId, siteId, folderKey, parentId, folderPath, item, init
     setError("");
     setNotice("");
     try {
-      await openPdfWindow({
-        userId, siteId, folderKey, parentId, folderPath, item: { id: item.id, name: item.name },
-        source, preview, edit: mapAttachments(edit, part => part.file),
-        page, center: navigation.current?.centerOfView(page), zoom, thumbnails, measureRatio, prefs, tool,
-        ocrPages: ocr.layers.size ? navigation.current?.sourcePages.map(target => ocr.layers.get(ocrKey(target))) : undefined,
-      }, request.signal);
+      await openPdfWindow(snapshotTabs(), request.signal);
       onClose();
     } catch (reason) {
       if (!request.signal.aborted) setError(errorText(reason));
@@ -271,7 +321,13 @@ function PdfEditor({ userId, siteId, folderKey, parentId, folderPath, item, init
       setPrinting(false);
       return;
     }
-    if (!busy && (!dirty || window.confirm("Ungespeicherte Änderungen am Original verwerfen und PDF schließen?"))) onClose();
+    if (busy) return;
+    if (anyDirty) {
+      const files = state.tabs.filter((tab, i) => i === state.active ? dirty : tabChanged(tab));
+      const names = files.map(tab => tab.document.item.name + " · " + tabLocation(tab.document)).join("\n");
+      if (!window.confirm("Ungespeicherte Änderungen verwerfen und den PDF-Viewer schließen?\n\n" + names)) return;
+    }
+    onClose();
   }
 
   function complete() {
@@ -547,7 +603,9 @@ function PdfEditor({ userId, siteId, folderKey, parentId, folderPath, item, init
       else close();
     }}>
     <div inert={busy} className="pp-bars">
-      <PdfToolbar fileName={item.name} dirty={dirty} busy={busy} ready={!!source && !!count} preview={!!preview}
+      <PdfToolbar dirty={dirty} busy={busy} ready={!!source && !!count} preview={!!preview}
+        tabs={<PdfTabs state={state} dirty={dirty} onSelect={selectTab} onClose={dismissTab}
+          onAdd={() => { setVersionsOpen(false); setFilesOpen(true); }} />}
         canUndo={canEdit && !edit.draft && !!edit.undo.length} canRedo={canEdit && !edit.draft && !!edit.redo.length}
         onUndo={() => setEdit(historyStep(edit, "undo"))} onRedo={() => setEdit(historyStep(edit, "redo"))}
         onClose={close} onSave={save} printing={printing} onPrint={printDocument} versionsOpen={versionsOpen}
@@ -581,7 +639,7 @@ function PdfEditor({ userId, siteId, folderKey, parentId, folderPath, item, init
     <div className={marking ? "pp-body is-marking" : "pp-body"} onMouseUp={highlight}
       onPointerDownCapture={event => { if (macControlClick(event)) event.stopPropagation(); }}
       style={marking ? { "--pp-marker": prefs.marker } as CSSProperties : undefined}>
-      {filesOpen && <PdfFileBrowser active={{ userId, siteId, folderKey, parentId, folderPath, item }}
+      {filesOpen && <PdfFileBrowser active={active}
         busy={busy} onOpen={openDocument} onClose={() => setFilesOpen(false)} />}
       {source ? <Overlay.Provider value={renderOverlay}><Pages key={preview ? "version" : "current"}
         data={preview?.file.data ?? source.data} showThumbnails={!filesOpen && thumbnails}
@@ -616,7 +674,7 @@ function PdfEditor({ userId, siteId, folderKey, parentId, folderPath, item, init
           <span>{formatVersion(v)}<small>{v.author}</small></span>{v.current ? "Aktuell" : "Ansehen"}
         </button>)}
       </aside>}
-      {(error || notice || busy) && <div role={error ? "alert" : "status"} className={"pp-notice" + (error ? " pp-error" : "")}>
+      {!restoring && (error || notice || busy) && <div role={error ? "alert" : "status"} className={"pp-notice" + (error ? " pp-error" : "")}>
         {busy ? <><LoaderCircle className="pp-spin" />{printing ? "Druckansicht wird vorbereitet …" : openingWindow ? "PDF wird im eigenen Fenster geöffnet …" : switching ? "PDF wird geöffnet …" : "Bitte warten …"}</> : error || notice}
         {(printing || openingWindow || switching) && <button type="button" onClick={close}>Abbrechen</button>}
         {!busy && <button type="button" aria-label="Hinweis schließen" onClick={() => { setError(""); setNotice(""); }}><X /></button>}
