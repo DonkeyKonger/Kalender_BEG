@@ -98,18 +98,21 @@ function useDeviceScale() {
   return Math.max(1, ratio);
 }
 
-function useElementSize(ref: RefObject<HTMLElement | null>): PageSize {
+function useElementSize(ref: RefObject<HTMLElement | null>, beforeResize: (previous: PageSize) => void): PageSize {
   const [size, setSize] = useState<PageSize>({ width: 0, height: 0 });
+  const before = useLatest(beforeResize);
 
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
 
+    let previous: PageSize | undefined;
     const update = () => {
       const next = { width: element.clientWidth, height: element.clientHeight };
-      setSize((current) =>
-        current.width === next.width && current.height === next.height ? current : next,
-      );
+      if (previous?.width === next.width && previous.height === next.height) return;
+      if (previous?.width && previous.height) before.current(previous);
+      previous = next;
+      setSize(next);
     };
     update();
 
@@ -121,7 +124,7 @@ function useElementSize(ref: RefObject<HTMLElement | null>): PageSize {
     const observer = new ResizeObserver(update);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [ref]);
+  }, [ref, before]);
 
   return size;
 }
@@ -402,7 +405,23 @@ export function PdfPages({
   const onOcrReadyRef = useLatest(onOcrReady);
   const onErrorRef = useLatest(onError);
   const renderOverlayRef = useLatest(renderOverlay);
-  const viewportSize = useElementSize(viewportRef);
+  // Opening the file browser or resizing the window can rescale every sheet.
+  // Record the reading position before replacing the old page geometry.
+  const resizeTarget = useRef<{ page: number; center: PageCenter } | null>(null);
+  const centerOfView = useCallback((page: number, previous?: PageSize) => {
+    const element = pageElementsRef.current.get(page);
+    const viewport = viewportRef.current;
+    if (!element || !viewport || !element.offsetWidth || !element.offsetHeight) return;
+    return {
+      x: clamp((viewport.scrollLeft + (previous?.width ?? viewport.clientWidth) / 2 - element.offsetLeft) / element.offsetWidth, 0, 1),
+      y: clamp((viewport.scrollTop + (previous?.height ?? viewport.clientHeight) / 2 - element.offsetTop) / element.offsetHeight, 0, 1),
+    };
+  }, []);
+  const viewportSize = useElementSize(viewportRef, previous => {
+    if (typeof zoom === "number" || zoomAnchorRef.current || resizeTarget.current) return;
+    const center = centerOfView(activePage, previous);
+    if (center) resizeTarget.current = { page: activePage, center };
+  });
   const deviceScale = useDeviceScale();
 
   useEffect(() => {
@@ -506,16 +525,6 @@ export function PdfPages({
   // At low zoom several sheets may fit. Keep an explicitly selected sheet
   // active until the user actually scrolls away from the navigation target.
   const navigationTop = useRef<number | null>(null);
-  // Keep the same point in view when a plan moves to a differently sized window.
-  const centerOfView = useCallback((page: number) => {
-    const element = pageElementsRef.current.get(page);
-    const viewport = viewportRef.current;
-    if (!element || !viewport || !element.offsetWidth || !element.offsetHeight) return;
-    return {
-      x: clamp((viewport.scrollLeft + viewport.clientWidth / 2 - element.offsetLeft) / element.offsetWidth, 0, 1),
-      y: clamp((viewport.scrollTop + viewport.clientHeight / 2 - element.offsetTop) / element.offsetHeight, 0, 1),
-    };
-  }, []);
   const goTo = useCallback(
     (requestedPage: number, center?: PageCenter) => {
       if (pageCount <= 0) return;
@@ -533,6 +542,12 @@ export function PdfPages({
     },
     [pageCount],
   );
+
+  useLayoutEffect(() => {
+    const target = resizeTarget.current;
+    resizeTarget.current = null;
+    if (target) goTo(target.page, target.center);
+  }, [viewportSize, goTo]);
 
   useLayoutEffect(() => {
     onSourceCount(sourcePages.length);
