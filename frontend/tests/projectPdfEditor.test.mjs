@@ -44,6 +44,7 @@ const apiMockPlugin = {
           }
         }
         export const authenticatedFetch = (...args) => globalThis.__projectPdfAuthenticatedFetch(...args);
+        export const api = new Proxy({}, { get: (_, name) => globalThis.__projectPdfFolders[name] });
       `,
       loader: "js",
     }));
@@ -80,6 +81,7 @@ const annotations = await importBundle("src/components/projectPdf/annotations.ts
 const measurement = await importBundle("src/components/projectPdf/measurement.ts");
 const editorModule = await importBundle("src/components/projectPdf/editor.ts");
 const apiModule = await importBundle("src/components/projectPdf/projectPdfApi.ts", [apiMockPlugin]);
+const folders = await importBundle("src/components/projectPdf/pdfFolders.ts", [apiMockPlugin]);
 const { PdfToolbar } = await importBundle("src/components/projectPdf/PdfToolbar.tsx");
 const eventTestPlugin = {
   name: "annotation-event-test",
@@ -167,6 +169,64 @@ test("Drucken sits beside Speichern and is available for clean files, drafts and
     if (!print.props.disabled) print.props.onClick();
   }
   assert.equal(prints, 3);
+});
+
+test("the browser requests only the active site's selected folder, including arbitrary nesting", async t => {
+  const signal = new AbortController().signal;
+  const calls = [];
+  const file = { id: "pdf", name: "Plan 10.pdf" };
+  const child = { id: "sub", name: "Pläne", is_folder: true };
+  globalThis.__projectPdfFolders = {
+    siteSummaries: async options => {
+      assert.equal(options.signal, signal);
+      return ["planned", "completed", "active", "paused", "deleted"].map((status, id) => ({ id, status, name: "Test" }));
+    },
+    projectFolders: async (...args) => {
+      calls.push(args);
+      return [
+        { sort_order: 8, name: "Zeichnungen", is_active: true, folder_key: "drawings" },
+        { sort_order: 2, name: "Alt", is_active: false, folder_key: "old" },
+        { sort_order: 1, name: "Angebote", is_active: true, folder_key: "offers" },
+      ];
+    },
+    projectFolderDocuments: async (...args) => {
+      calls.push(args);
+      return { items: [file, child, { id: "pdf2", name: "Plan 2.pdf" }] };
+    },
+    projectFolderItemChildren: async (...args) => { calls.push(args); return { items: [file] }; },
+  };
+  t.after(() => { delete globalThis.__projectPdfFolders; });
+  assert.deepEqual((await folders.readActiveSites(signal)).map(s => s.id), [2]);
+  const roots = await folders.readFolder(2, [], signal);
+  assert.deepEqual(roots, [{ id: "offers", name: "1. Angebote" }, { id: "drawings", name: "8. Zeichnungen" }]);
+  assert.deepEqual(calls, [[2, signal]]);
+  const entries = await folders.readFolder(2, [roots[1]], signal);
+  assert.deepEqual(entries.map(row => row.id), ["sub", "pdf2", "pdf"]);
+  const path = [roots[1], child, { id: "deep", name: "Details" }];
+  const [entry] = await folders.readFolder(2, path, signal);
+  assert.deepEqual(calls.slice(1), [[2, "drawings", signal], [2, "drawings", "deep", signal]]);
+  assert.deepEqual(folders.browserDocument(5, 2, path, entry.file), {
+    userId: 5, siteId: 2, folderKey: "drawings", folderPath: path, parentId: "deep", item: file,
+  });
+  assert.equal(folders.browserDocument(5, 2, [roots[1]], file).parentId, null);
+});
+
+test("file browser sits immediately left of pages and the two panels are mutually exclusive", () => {
+  const calls = [];
+  for (const filesOpen of [false, true]) {
+    const buttons = elements(PdfToolbar({
+      tool: "select", mode: "select", prefs: annotations.defaults, thumbnails: true, filesOpen,
+      onFiles: () => calls.push("files"), onThumbnails: () => calls.push("pages"),
+    })).filter(node => node.type === "button");
+    const index = buttons.findIndex(node => node.props["aria-label"] === "Dateibrowser");
+    assert.ok(index >= 0);
+    assert.equal(buttons[index].props["aria-expanded"], filesOpen);
+    assert.equal(buttons[index + 1].props["aria-label"], "Seitenübersicht");
+    assert.equal(buttons[index + 1].props["aria-pressed"], !filesOpen);
+    buttons[index].props.onClick();
+    buttons[index + 1].props.onClick();
+  }
+  assert.deepEqual(calls, ["files", "pages", "files", "pages"]);
 });
 
 test("detach sits between save and close and is only available in a ready calendar viewer", () => {

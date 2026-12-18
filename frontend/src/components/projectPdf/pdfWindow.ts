@@ -10,8 +10,11 @@ import type { PdfZoom } from "./zoom";
 
 export type ViewerSource = PdfSource & { savedAttachments?: number; savedLayout?: PageEntry[] };
 export type PdfLocation = { userId: number; siteId: number; folderKey: string; parentId: string | null };
-export type PdfWindowState = PdfLocation & {
+export type PdfDocument = PdfLocation & {
   item: Pick<ProjectFolderDocumentItem, "id" | "name">;
+  folderPath: { id: string; name: string }[];
+};
+export type PdfWindowState = PdfDocument & {
   source: ViewerSource;
   preview: { file: PdfSource; version: Version } | null;
   edit: Editor<File>;

@@ -4,6 +4,17 @@ import { getProjectDocumentTypeLabel } from "./projectDocumentSort";
 
 export type ProjectDocumentKind = "folder" | "pdf" | "word" | "excel" | "image" | "mail" | "file";
 
+export function triggerBrowserDownload(blob: Blob, filename: string): void {
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename || "download";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.URL.revokeObjectURL(url);
+}
+
 type ProjectDocumentMetaOptions = {
   includeFallbackType?: boolean;
 };

@@ -114,7 +114,7 @@ import {
   type ProjectDocumentSort,
   type ProjectDocumentSortKey,
 } from "../lib/projectDocumentSort";
-import { getProjectDocumentKind } from "../lib/projectFiles";
+import { getProjectDocumentKind, triggerBrowserDownload } from "../lib/projectFiles";
 import { buildMeasurementPositionCatalog, getMeasurementPositionCatalogKey } from "../lib/measurementPositionCatalog";
 import { buildDesktopMeasurementPositionGroups } from "../lib/measurementPositionGroups";
 import { getMeasurementSuggestionAlignment, type MeasurementSuggestionAlignment } from "../lib/measurementSuggestionPlacement";
@@ -3167,8 +3167,16 @@ function ProjectFolderDocumentBrowser({
       {pdfFile && user && createPortal(
         <Suspense fallback={<div role="status" className="project-record-empty-state">PDF wird geöffnet …</div>}>
           <ProjectPdfViewer key={`${user.id}:${pdfFile.id}`} userId={user.id} siteId={siteId} folderKey={folder.folder_key} item={pdfFile}
+            folderPath={[{ id: folder.folder_key, name: `${folder.sort_order}. ${folder.name}` },
+              ...folderStack.map(level => ({ id: level.itemId, name: level.name }))]}
             parentId={currentLocation.parentId} onClose={() => setPdfFile(null)}
-            onSaved={saved => applyPdfSave(saved, pdfFile.id, currentLocation.parentId)} />
+            onSaved={(saved, active) => {
+              if (active.siteId === siteId && active.folderKey === folder.folder_key) {
+                applyPdfSave(saved, active.item.id, active.parentId);
+              } else if (active.siteId === siteId && active.item.id !== saved.id) {
+                window.dispatchEvent(new Event("project-files-changed"));
+              }
+            }} />
         </Suspense>, document.body)}
       {createFolderOpen ? (
         <ProjectFolderCreateDialog parentName={currentFolderTitle} onCreate={handleCreateFolder} onClose={() => setCreateFolderOpen(false)} />
@@ -9553,17 +9561,6 @@ function isMeasurementTimesheetPerformanceLoggingEnabled(): boolean {
     return false;
   }
   return window.localStorage.getItem("beg_measurement_timesheet_perf") === "1";
-}
-
-function triggerBrowserDownload(blob: Blob, filename: string): void {
-  const url = window.URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename || "download";
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  window.URL.revokeObjectURL(url);
 }
 
 function openBlobInNewTab(blob: Blob, openedWindow: Window | null, filename: string | null = null): void {

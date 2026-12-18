@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Iterator
 from time import monotonic
 from datetime import UTC, datetime
 from importlib import resources
 from io import BytesIO
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 from fastapi import HTTPException, status
 from PIL import Image, UnidentifiedImageError
@@ -380,18 +381,9 @@ class ProjectStorageService:
                 "SharePoint-Ordner ist noch nicht angebunden.",
             )
 
-        try:
-            response = self.graph_client.get(
-                f"/drives/{drive_id}/items/{folder_item_id}/children"
-                "?$select=id,name,webUrl,size,createdDateTime,lastModifiedDateTime,file,folder"
-            )
-        except MicrosoftGraphRequestError as error:
-            raise _safe_graph_files_exception(error) from error
-
-        items = response.get("value")
-        if not isinstance(items, list):
-            return []
-        return [_document_item(item) for item in items if isinstance(item, dict)]
+        collection = f"/drives/{quote(drive_id, safe='')}/items/{quote(folder_item_id, safe='')}/children"
+        fields = "id,name,webUrl,size,createdDateTime,lastModifiedDateTime,file,folder"
+        return [_document_item(item) for item in self._iter_children(collection, fields)]
 
     def count_folder_files(self, *, drive_id: str | None, folder_item_id: str | None) -> int:
         """Count files in this tree, never folders or remote shortcuts; fail rather than return a partial count."""
@@ -1298,10 +1290,13 @@ class ProjectStorageService:
         """Read every page before deciding a folder is missing (or creating a duplicate)."""
         encoded_parent_id = quote(parent_item_id, safe="")
         collection = f"/drives/{self.config.ms_project_drive_id}/items/{encoded_parent_id}/children"
-        path = collection + "?$select=id,name,webUrl,folder,parentReference"
-        base_url = self.config.ms_graph_base_url.rstrip("/")
+        return [item for item in self._iter_children(collection, "id,name,webUrl,folder,parentReference")
+                if isinstance(item.get("folder"), dict) and item.get("id")
+                and isinstance(item.get("name"), str) and not item.get("remoteItem")]
+
+    def _iter_children(self, collection: str, fields: str) -> Iterator[dict[str, Any]]:
+        path = collection + "?$select=" + fields
         seen = set()
-        folders = []
         while path:
             if path in seen or len(seen) >= 100:
                 raise HTTPException(502, "Ordnerliste konnte nicht vollständig gelesen werden.")
@@ -1313,17 +1308,19 @@ class ProjectStorageService:
             items = response.get("value")
             if not isinstance(items, list):
                 raise HTTPException(502, "Ungültige Ordnerliste von SharePoint.")
-            folders.extend(item for item in items if isinstance(item, dict)
-                           and isinstance(item.get("folder"), dict) and item.get("id")
-                           and isinstance(item.get("name"), str) and not item.get("remoteItem"))
+            yield from (item for item in items if isinstance(item, dict))
             next_link = response.get("@odata.nextLink")
-            if next_link:
-                if not isinstance(next_link, str) or not next_link.startswith(base_url + collection + "?"):
-                    raise HTTPException(502, "Ungültige Folgeseite von SharePoint.")
-                path = next_link[len(base_url):]
-            else:
-                path = ""
-        return folders
+            if not next_link:
+                break
+            base_url = self.config.ms_graph_base_url.rstrip("/")
+            # Graph may return a literal "!" in an encoded drive ID. Reuse only
+            # the opaque query and keep the original, authorized collection.
+            if not isinstance(next_link, str) or not next_link.startswith(base_url + "/"):
+                raise HTTPException(502, "Ungültige Folgeseite von SharePoint.")
+            target, _, query = next_link[len(base_url):].partition("?")
+            if not query or unquote(target) != unquote(collection):
+                raise HTTPException(502, "Ungültige Folgeseite von SharePoint.")
+            path = collection + "?" + query
 
     def _try_get_drive_item(self, item_id: str) -> dict[str, Any] | None:
         encoded_item_id = quote(item_id, safe="")

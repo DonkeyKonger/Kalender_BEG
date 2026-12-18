@@ -1206,13 +1206,13 @@ export const api = {
   },
 
 
-  async siteSummaries(params: { includeClosed?: boolean } = {}): Promise<SiteSummary[]> {
+  async siteSummaries(params: { includeClosed?: boolean; signal?: AbortSignal } = {}): Promise<SiteSummary[]> {
     const search = new URLSearchParams();
     if (params.includeClosed) {
       search.set("include_closed", "true");
     }
     const suffix = search.toString() ? `?${search.toString()}` : "";
-    return request<SiteSummary[]>(`/sites/summary${suffix}`);
+    return request<SiteSummary[]>(`/sites/summary${suffix}`, { signal: params.signal });
   },
 
   async sites(params: { includeClosed?: boolean } = {}): Promise<Site[]> {
@@ -1299,8 +1299,8 @@ export const api = {
     return request<SiteRemovePlan>(`/sites/${siteId}/removal-plan`);
   },
 
-  async projectFolders(siteId: number): Promise<ProjectFolder[]> {
-    return request<ProjectFolder[]>(`/sites/${siteId}/project-folders`);
+  async projectFolders(siteId: number, signal?: AbortSignal): Promise<ProjectFolder[]> {
+    return request<ProjectFolder[]>(`/sites/${siteId}/project-folders`, { signal });
   },
 
   async kiloPositionCatalog(
@@ -1388,9 +1388,10 @@ export const api = {
     return request<{ file_count: number | null; refreshing?: boolean }>(`/sites/${siteId}/documents/folders/${encodeURIComponent(folderKey)}/file-count`);
   },
 
-  async projectFolderDocuments(siteId: number, folderKey: string): Promise<ProjectFolderDocumentList> {
+  async projectFolderDocuments(siteId: number, folderKey: string, signal?: AbortSignal): Promise<ProjectFolderDocumentList> {
     return request<ProjectFolderDocumentList>(
       `/sites/${siteId}/documents/folders/${encodeURIComponent(folderKey)}/children`,
+      { signal },
     );
   },
 
@@ -1402,12 +1403,14 @@ export const api = {
     siteId: number,
     folderKey: string,
     itemId: string,
+    signal?: AbortSignal,
   ): Promise<ProjectFolderDocumentList> {
     const encodedSiteId = encodeURIComponent(String(siteId));
     const encodedFolderKey = encodeURIComponent(folderKey);
     const encodedItemId = encodeURIComponent(itemId);
     return request<ProjectFolderDocumentList>(
       `/sites/${encodedSiteId}/documents/folders/${encodedFolderKey}/items/${encodedItemId}/children`,
+      { signal },
     );
   },
 

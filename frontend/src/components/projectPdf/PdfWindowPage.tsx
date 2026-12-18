@@ -56,16 +56,16 @@ export default function PdfWindowPage() {
   </div>;
 
   return <ProjectPdfViewer userId={state.userId} siteId={state.siteId} folderKey={state.folderKey}
-    parentId={state.parentId} item={state.item} initial={state}
+    parentId={state.parentId} folderPath={state.folderPath} item={state.item} initial={state}
     onWindowReady={success => {
       reply.current?.postMessage(success ? "opened" : "failed");
       reply.current?.close();
       reply.current = null;
     }}
     onClose={() => setClosed(true)}
-    onSaved={saved => {
-      const channel = pdfFolderChannel(state);
-      channel?.postMessage({ parentId: state.parentId, originalId: state.item.id, saved });
+    onSaved={(saved, active) => {
+      const channel = pdfFolderChannel(active);
+      channel?.postMessage({ parentId: active.parentId, originalId: active.item.id, saved });
       channel?.close();
     }} />;
 }

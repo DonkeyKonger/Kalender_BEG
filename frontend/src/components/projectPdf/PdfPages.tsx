@@ -58,6 +58,7 @@ export type PdfPagesProps = {
   onOcrReady?: (pages: OcrTarget[]) => void;
   onAppend?: (files: File[]) => void;
   busy: boolean;
+  switching?: boolean;
   showThumbnails: boolean;
   zoom: PdfZoom;
   hand: boolean;
@@ -351,6 +352,7 @@ export function PdfPages({
   onOcrReady,
   onAppend,
   busy,
+  switching,
   showThumbnails,
   zoom,
   hand,
@@ -724,6 +726,7 @@ export function PdfPages({
     <div
       className={`pdf-pages${hand ? " is-hand" : ""}${dragging ? " is-dragging" : ""}`}
       aria-busy={loading}
+      inert={switching}
     >
       {showThumbnails && loadedPdf ? (
         <PageRail railRef={thumbnailRailRef} onAppend={onAppend} busy={busy}

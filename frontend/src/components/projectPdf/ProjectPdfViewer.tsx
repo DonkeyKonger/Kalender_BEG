@@ -5,7 +5,8 @@ import type { ProjectFolderDocumentItem } from "../../types/site";
 import { defaults, isNote, preferencesFor, selectedTextMarks, type Preferences, type Tool } from "./annotations";
 import { appendPdfs, changeDraft, changePage, editor, finishDraft, historyStep, NOTE_OVERFLOW_MESSAGE, record, remove, replace, type Draft, type Editor, type PageChange } from "./editor";
 import { pageUpdate } from "./pageLayout";
-import { mapAttachments, openPdfWindow, restoreEditor, type PdfLocation, type PdfWindowState, type ViewerSource } from "./pdfWindow";
+import { mapAttachments, openPdfWindow, restoreEditor, type PdfDocument, type PdfWindowState, type ViewerSource } from "./pdfWindow";
+import { PdfFileBrowser } from "./PdfFileBrowser";
 import { checkAttachments, usePdfAttachments } from "./pdfAttachments";
 import { ocrKey, type OcrPage, type OcrTarget } from "./ocrLayout";
 import { usePdfOcr } from "./usePdfOcr";
@@ -25,13 +26,14 @@ const renderPage: PdfPagesProps["renderOverlay"] = (...args) => (
   <Overlay.Consumer>{render => render(...args)}</Overlay.Consumer>
 );
 
-type ViewerProps = PdfLocation & {
-  item: PdfWindowState["item"];
+type ViewerProps = PdfDocument & {
   initial?: PdfWindowState;
   onWindowReady?: (success: boolean) => void;
   onClose: () => void;
-  onSaved: (item: ProjectFolderDocumentItem) => void;
+  onSaved: (item: ProjectFolderDocumentItem, active: PdfDocument) => void;
 };
+
+type OpenedPdf = { document: PdfDocument; source: PdfSource };
 
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : "Die PDF-Anfrage ist fehlgeschlagen.";
@@ -56,11 +58,29 @@ function formatVersion(v: Version) {
   return v.modified ? new Date(v.modified).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" }) : "Version " + v.id;
 }
 
-export default function ProjectPdfViewer({ userId, siteId, folderKey, parentId, item, initial, onWindowReady, onSaved, onClose }: ViewerProps) {
+export default function ProjectPdfViewer({ initial, onWindowReady, onSaved, onClose, ...origin }: ViewerProps) {
+  const [opened, setOpened] = useState<OpenedPdf | null>(null);
+  const active = opened?.document ?? origin;
+  const { siteId, folderKey, item } = active;
+  useEffect(() => {
+    if (onWindowReady) document.title = item.name;
+  }, [onWindowReady, item.name]);
+
+  // A new document must never inherit the previous file's history, OCR, workers
+  // or save target. Only replace the editor after the new PDF has loaded.
+  return <PdfEditor key={JSON.stringify([siteId, folderKey, item.id])} {...active}
+    initial={opened ? undefined : initial} loaded={opened?.source} onOpen={setOpened}
+    onWindowReady={onWindowReady} onClose={onClose} onSaved={saved => onSaved(saved, active)} />;
+}
+
+function PdfEditor({ userId, siteId, folderKey, parentId, folderPath, item, initial, loaded, onOpen, onWindowReady, onSaved, onClose }:
+  Omit<ViewerProps, "onSaved"> & { loaded?: PdfSource; onOpen: (next: OpenedPdf) => void; onSaved: (saved: ProjectFolderDocumentItem) => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const navigation = useRef<PdfPagesNavigation | null>(null);
   const api = useMemo(() => projectPdfApi(siteId, folderKey, item.id), [siteId, folderKey, item.id]);
-  const [source, setSource] = useState<ViewerSource | null>(null);
+  const [source, setSource] = useState<ViewerSource | null>(loaded ?? null);
+  const [filesOpen, setFilesOpen] = useState(false);
+  const [switching, setSwitching] = useState<AbortController | null>(null);
   const [preview, setPreview] = useState<{ file: PdfSource; version: Version } | null>(initial?.preview ?? null);
   const [openingWindow, setOpeningWindow] = useState<AbortController | null>(null);
   const initialPage = useRef(initial?.page);
@@ -70,7 +90,7 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, parentId, 
   const [working, setBusy] = useState(false);
   const [printing, setPrinting] = useState(false);
   const printRequest = useRef<AbortController | null>(null);
-  const busy = working || printing || !!openingWindow;
+  const busy = working || printing || !!openingWindow || !!switching;
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const ocr = usePdfOcr({ userId, siteId, folderKey, itemId: item.id }, setNotice, setError);
@@ -92,7 +112,7 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, parentId, 
   const [tool, setTool] = useState<Tool>(initial?.tool ?? "highlight");
   const [measureRatio, setMeasureRatio] = useState<number | null>(initial?.measureRatio ?? null);
   const [prefs, setPrefs] = useState(initial?.prefs ?? defaults);
-  const [edit, setEdit] = useState(() => editor([]));
+  const [edit, setEdit] = useState(() => editor(loaded?.annotations ?? []));
   const count = sourceCount && !preview && edit.layout ? edit.layout.length : sourceCount;
   const readAttachments = usePdfAttachments(edit);
   const savedAttachments = source?.savedAttachments ?? 0;
@@ -120,6 +140,7 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, parentId, 
     };
   }, []);
   useEffect(() => () => openingWindow?.abort(), [openingWindow]);
+  useEffect(() => () => switching?.abort(), [switching]);
   useEffect(() => {
     // Closing a popover can put focus on the document body, outside the dialog.
     const modal = dialog.current;
@@ -147,6 +168,7 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, parentId, 
     const controller = new AbortController();
     void loadCompatiblePdfJs().catch(() => undefined);
     async function load() {
+      if (loaded && !reload) return;
       if (initial && !reload) {
         // Let StrictMode discard its first mount before starting any PDF.js workers.
         await Promise.resolve();
@@ -166,7 +188,7 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, parentId, 
       if (!controller.signal.aborted) setError(errorText(reason));
     });
     return () => controller.abort();
-  }, [api, reload, initial, readAttachments]);
+  }, [api, reload, initial, loaded, readAttachments]);
   useLayoutEffect(() => {
     if (!initialPage.current || (!count && !error)) return;
     if (count) navigation.current?.goTo(initialPage.current, initial?.center);
@@ -197,15 +219,32 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, parentId, 
     return () => window.clearTimeout(timer);
   }, [notice]);
 
+  async function openDocument(next: PdfDocument) {
+    if (busy) return;
+    if (dirty && !window.confirm(`Ungespeicherte Änderungen an „${item.name}“ verwerfen und „${next.item.name}“ öffnen?`)) return;
+    const request = new AbortController();
+    setSwitching(request);
+    setError("");
+    setNotice("");
+    try {
+      const file = await projectPdfApi(next.siteId, next.folderKey, next.item.id).read(request.signal);
+      if (!request.signal.aborted) onOpen({ document: next, source: file });
+    } catch (reason) {
+      if (!request.signal.aborted) setError(errorText(reason));
+    } finally {
+      setSwitching(null);
+    }
+  }
+
   async function detach() {
-    if (initial || !source || !count || busy || ocr.progress) return;
+    if (onWindowReady || !source || !count || busy || ocr.progress) return;
     const request = new AbortController();
     setOpeningWindow(request);
     setError("");
     setNotice("");
     try {
       await openPdfWindow({
-        userId, siteId, folderKey, parentId, item: { id: item.id, name: item.name },
+        userId, siteId, folderKey, parentId, folderPath, item: { id: item.id, name: item.name },
         source, preview, edit: mapAttachments(edit, part => part.file),
         page, center: navigation.current?.centerOfView(page), zoom, thumbnails, measureRatio, prefs, tool,
         ocrPages: ocr.layers.size ? navigation.current?.sourcePages.map(target => ocr.layers.get(ocrKey(target))) : undefined,
@@ -219,6 +258,10 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, parentId, 
   }
 
   function close() {
+    if (switching) {
+      switching.abort();
+      return;
+    }
     if (openingWindow) {
       openingWindow.abort();
       return;
@@ -451,9 +494,10 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, parentId, 
     const mod = event.ctrlKey || event.metaKey;
     if (key === "escape") {
       event.preventDefault();
-      if (printing || openingWindow) return close();
+      if (printing || openingWindow || switching) return close();
       if (busy) return;
-      if (versionsOpen) setVersionsOpen(false);
+      if (filesOpen) setFilesOpen(false);
+      else if (versionsOpen) setVersionsOpen(false);
       else if (preview) setPreview(null);
       else if (edit.draft) onDraft(null);
       else if (selected) setEdit({ ...edit, selected: -1 });
@@ -497,7 +541,8 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, parentId, 
       // Canceling the attachment picker also bubbles a cancel event to this dialog.
       if (event.target !== event.currentTarget) return;
       event.preventDefault();
-      if (printing || openingWindow) close();
+      if (printing || openingWindow || switching) close();
+      else if (filesOpen) setFilesOpen(false);
       else if (tool === "measure") selectTool("select");
       else close();
     }}>
@@ -506,13 +551,16 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, parentId, 
         canUndo={canEdit && !edit.draft && !!edit.undo.length} canRedo={canEdit && !edit.draft && !!edit.redo.length}
         onUndo={() => setEdit(historyStep(edit, "undo"))} onRedo={() => setEdit(historyStep(edit, "redo"))}
         onClose={close} onSave={save} printing={printing} onPrint={printDocument} versionsOpen={versionsOpen}
-        openingWindow={!!openingWindow} onDetach={initial ? undefined : detach}
+        openingWindow={!!openingWindow} onDetach={onWindowReady ? undefined : detach}
         onVersions={() => {
           if (!complete()) return;
+          setFilesOpen(false);
           setVersions(null);
           setVersionsOpen(!versionsOpen);
         }}
-        thumbnails={thumbnails} onThumbnails={() => setThumbnails(!thumbnails)} scale={scale} zoom={zoom} onZoom={zoomFromControls}
+        filesOpen={filesOpen} onFiles={() => { setVersionsOpen(false); setFilesOpen(!filesOpen); }}
+        thumbnails={thumbnails} onThumbnails={() => { setFilesOpen(false); setThumbnails(filesOpen || !thumbnails); }}
+        scale={scale} zoom={zoom} onZoom={zoomFromControls}
         measureRatio={measureRatio} onMeasure={ratio => selectTool("measure", ratio)}
         selectedRatio={selected?.kind === "measure" ? selected.ratio : undefined}
         ocrProgress={ocr.progress} hasOcr={ocr.layers.size > 0} onCancelOcr={ocr.stop} onOcr={() => {
@@ -533,12 +581,14 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, parentId, 
     <div className={marking ? "pp-body is-marking" : "pp-body"} onMouseUp={highlight}
       onPointerDownCapture={event => { if (macControlClick(event)) event.stopPropagation(); }}
       style={marking ? { "--pp-marker": prefs.marker } as CSSProperties : undefined}>
+      {filesOpen && <PdfFileBrowser active={{ userId, siteId, folderKey, parentId, folderPath, item }}
+        busy={busy} onOpen={openDocument} onClose={() => setFilesOpen(false)} />}
       {source ? <Overlay.Provider value={renderOverlay}><Pages key={preview ? "version" : "current"}
-        data={preview?.file.data ?? source.data} showThumbnails={thumbnails}
+        data={preview?.file.data ?? source.data} showThumbnails={!filesOpen && thumbnails}
         ocrLayers={preview ? undefined : ocr.layers}
         onOcrReady={preview ? undefined : onOcrReady}
         layout={preview ? undefined : edit.layout} onPageChange={preview ? undefined : onPageChange}
-        attachments={preview ? undefined : edit.attachments} onAppend={preview ? undefined : onAppend} busy={busy}
+        attachments={preview ? undefined : edit.attachments} onAppend={preview ? undefined : onAppend} busy={busy} switching={!!switching}
         zoom={zoom} hand={tool === "hand"} navigationRef={navigation}
         onZoom={changeZoom} onScale={setScale} onPage={setPage} onSourceCount={setSourceCount}
         onError={setError} renderOverlay={renderPage} /></Overlay.Provider>
@@ -567,8 +617,8 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, parentId, 
         </button>)}
       </aside>}
       {(error || notice || busy) && <div role={error ? "alert" : "status"} className={"pp-notice" + (error ? " pp-error" : "")}>
-        {busy ? <><LoaderCircle className="pp-spin" />{printing ? "Druckansicht wird vorbereitet …" : openingWindow ? "PDF wird im eigenen Fenster geöffnet …" : "Bitte warten …"}</> : error || notice}
-        {(printing || openingWindow) && <button type="button" onClick={close}>Abbrechen</button>}
+        {busy ? <><LoaderCircle className="pp-spin" />{printing ? "Druckansicht wird vorbereitet …" : openingWindow ? "PDF wird im eigenen Fenster geöffnet …" : switching ? "PDF wird geöffnet …" : "Bitte warten …"}</> : error || notice}
+        {(printing || openingWindow || switching) && <button type="button" onClick={close}>Abbrechen</button>}
         {!busy && <button type="button" aria-label="Hinweis schließen" onClick={() => { setError(""); setNotice(""); }}><X /></button>}
       </div>}
     </div>

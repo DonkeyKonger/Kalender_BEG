@@ -30,6 +30,41 @@ def path(item):
     return f"/drives/drive/items/{item}/children?$select=id,file,folder,remoteItem"
 
 
+LIST_PATH = "/drives/drive/items/sub/children?$select=id,name,webUrl,size,createdDateTime,lastModifiedDateTime,file,folder"
+
+
+def test_document_browser_lists_subfolders_and_files_after_the_first_page():
+    next_page = "/drives/drive/items/sub/children?$skiptoken=next%2B1"
+    service, calls = make_service({
+        LIST_PATH: {"value": [{"id": "a", "name": "A.pdf", "file": {}}], "@odata.nextLink": BASE + next_page},
+        next_page: {"value": [{"id": "b", "name": "Pläne", "folder": {}}, {"id": "c", "name": "C.pdf", "file": {}}]},
+    })
+    result = service.list_folder_children(drive_id="drive", folder_item_id="sub")
+    assert [(item["name"], item["is_folder"]) for item in result] == [("A.pdf", False), ("Pläne", True), ("C.pdf", False)]
+    assert calls == [LIST_PATH, next_page]
+
+
+def test_document_browser_preserves_opaque_query_if_graph_returns_unescaped_drive_id():
+    next_page = "/drives/b!drive/items/sub/children?$skiptoken=next%2B1"
+    first = LIST_PATH.replace("/drive/", "/b%21drive/")
+    last = next_page.replace("b!", "b%21")
+    service, calls = make_service({
+        first: {"value": [], "@odata.nextLink": BASE + next_page},
+        last: {"value": [{"id": "p", "name": "P.pdf", "file": {}}]},
+    })
+    assert service.list_folder_children(drive_id="b!drive", folder_item_id="sub")[0]["id"] == "p"
+    assert calls == [first, last]
+
+
+@pytest.mark.parametrize("next_link", ["https://evil.invalid/page", BASE + path("other"), BASE + LIST_PATH])
+def test_document_browser_rejects_foreign_or_repeated_pages(next_link):
+    service, calls = make_service({LIST_PATH: {"value": [], "@odata.nextLink": next_link}})
+    with pytest.raises(HTTPException) as error:
+        service.list_folder_children(drive_id="drive", folder_item_id="sub")
+    assert error.value.status_code == 502
+    assert calls == [LIST_PATH]
+
+
 def test_count_includes_all_pages_and_descendants_but_not_folders_or_shortcuts():
     next_page = "/drives/drive/items/root/children?$skiptoken=next"
     service, calls = make_service({

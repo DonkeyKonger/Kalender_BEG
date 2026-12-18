@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeft, ArrowUpRight, Bold, Check, ChevronDown, Circle, Eraser, ExternalLink, FileText, Hand,
-  Highlighter, History, Italic, LoaderCircle, MessageSquare, Minus, MousePointer2,
+  FolderOpen, Highlighter, History, Italic, LoaderCircle, MessageSquare, Minus, MousePointer2,
   PaintBucket, PanelLeft, Pencil, Printer, Redo2, Ruler, Save, ScanText, Slash, Square, Type, Underline, Undo2, X,
 } from "lucide-react";
 import { inks, markers, type Preferences, type Tool } from "./annotations";
@@ -17,6 +17,7 @@ type Props = {
   openingWindow: boolean; onDetach?: () => void;
   onUndo: () => void; onRedo: () => void;
   thumbnails: boolean; onThumbnails: () => void;
+  filesOpen: boolean; onFiles: () => void;
   scale: number; zoom: PdfZoom; onZoom: (zoom: PdfZoom) => void;
   measureRatio: number | null; selectedRatio?: number; onMeasure: (ratio: number) => void;
   ocrProgress: OcrProgress | null; hasOcr: boolean; onOcr: () => void; onCancelOcr: () => void;
@@ -164,7 +165,9 @@ export function PdfToolbar(p: Props) {
       <button type="button" title="Schließen" aria-label="PDF schließen" disabled={p.busy} onClick={p.onClose}><X /></button>
     </header>
     <div className="pp-tools">
-      <button type="button" title="Seitenübersicht" aria-label="Seitenübersicht" aria-pressed={p.thumbnails} onClick={p.onThumbnails}><PanelLeft /></button>
+      <button type="button" title="Dateibrowser" aria-label="Dateibrowser" aria-expanded={p.filesOpen}
+        aria-controls={p.filesOpen ? "pp-files" : undefined} onClick={p.onFiles}><FolderOpen /></button>
+      <button type="button" title="Seitenübersicht" aria-label="Seitenübersicht" aria-pressed={!p.filesOpen && p.thumbnails} onClick={p.onThumbnails}><PanelLeft /></button>
       <i />
       <Popover name="zoom" label="Zoom" title="Zoom (Strg oder ⌘ mit +, − oder 0)" content={Math.round(p.scale * 100) + " %"}>
         <button type="button" aria-pressed={p.zoom === "width"} onClick={() => p.onZoom("width")}>Seitenbreite</button>
