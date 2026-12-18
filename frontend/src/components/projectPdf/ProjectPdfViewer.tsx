@@ -10,8 +10,9 @@ import {
   tabChanged, tabLocation, type PdfDocument, type PdfWindowState, type ViewerSource,
 } from "./pdfWindow";
 import { PdfFileBrowser } from "./PdfFileBrowser";
+import { readPdfCopy, type PdfCopy } from "./pdfFolders";
 import { PdfTabs } from "./PdfTabs";
-import { checkAttachments, usePdfAttachments } from "./pdfAttachments";
+import { checkAttachmentLimits, checkAttachments, usePdfAttachments } from "./pdfAttachments";
 import { ocrKey, type OcrPage, type OcrTarget } from "./ocrLayout";
 import { usePdfOcr } from "./usePdfOcr";
 import { AnnotationLayer, type Entry } from "./AnnotationLayer";
@@ -94,7 +95,7 @@ function PdfEditor({ state, focusTab, requested, onConsume, onChange, onWindowRe
   const api = useMemo(() => projectPdfApi(siteId, folderKey, item.id), [siteId, folderKey, item.id]);
   const [source, setSource] = useState<ViewerSource | null>(null);
   const [filesOpen, setFilesOpen] = useState(false);
-  const [switching, setSwitching] = useState<AbortController | null>(null);
+  const [fileRequest, setFileRequest] = useState<{ controller: AbortController; message: string } | null>(null);
   const [preview, setPreview] = useState<{ file: PdfSource; version: Version } | null>(initial?.preview ?? null);
   const [openingWindow, setOpeningWindow] = useState<AbortController | null>(null);
   const initialPage = useRef(initial?.page);
@@ -106,7 +107,7 @@ function PdfEditor({ state, focusTab, requested, onConsume, onChange, onWindowRe
   const printRequest = useRef<AbortController | null>(null);
   const [error, setError] = useState("");
   const restoring = !!initial && !source && !error;
-  const busy = working || printing || !!openingWindow || !!switching || restoring;
+  const busy = working || printing || !!openingWindow || !!fileRequest || restoring;
   const [notice, setNotice] = useState("");
   const ocr = usePdfOcr({ userId, siteId, folderKey, itemId: item.id }, setNotice, setError);
   const [reload, setReload] = useState(0);
@@ -156,7 +157,7 @@ function PdfEditor({ state, focusTab, requested, onConsume, onChange, onWindowRe
     };
   }, []);
   useEffect(() => () => openingWindow?.abort(), [openingWindow]);
-  useEffect(() => () => switching?.abort(), [switching]);
+  useEffect(() => () => fileRequest?.controller.abort(), [fileRequest]);
   useEffect(() => {
     if (focusTab && !restoring) dialog.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus();
   }, [focusTab, restoring]);
@@ -280,7 +281,7 @@ function PdfEditor({ state, focusTab, requested, onConsume, onChange, onWindowRe
     if (existing >= 0) return selectTab(existing);
     if (!canLeaveTab()) return;
     const request = new AbortController();
-    setSwitching(request);
+    setFileRequest({ controller: request, message: "PDF wird geöffnet …" });
     setError("");
     setNotice("");
     try {
@@ -295,7 +296,7 @@ function PdfEditor({ state, focusTab, requested, onConsume, onChange, onWindowRe
     } catch (reason) {
       if (!request.signal.aborted) setError(errorText(reason));
     } finally {
-      setSwitching(null);
+      setFileRequest(null);
     }
   }
 
@@ -323,8 +324,8 @@ function PdfEditor({ state, focusTab, requested, onConsume, onChange, onWindowRe
   }
 
   function close() {
-    if (switching) {
-      switching.abort();
+    if (fileRequest) {
+      fileRequest.controller.abort();
       return;
     }
     if (openingWindow) {
@@ -397,8 +398,8 @@ function PdfEditor({ state, focusTab, requested, onConsume, onChange, onWindowRe
   const onOcrReady = useCallback((pages: OcrTarget[]) => bindOcrRef.current?.(pages), []);
   const pageChangeRef = useRef<(change: PageChange) => boolean>(null);
   const onPageChange = useCallback((change: PageChange) => pageChangeRef.current?.(change) ?? false, []);
-  const appendRef = useRef<(files: File[]) => void>(null);
-  const onAppend = useCallback((files: File[]) => appendRef.current?.(files), []);
+  const appendRef = useRef<(input: File[] | PdfCopy) => void>(null);
+  const onAppend = useCallback((input: File[] | PdfCopy) => appendRef.current?.(input), []);
   useLayoutEffect(() => {
     bindOcrRef.current = pages => {
       if (!source || preview) return;
@@ -429,22 +430,32 @@ function PdfEditor({ state, focusTab, requested, onConsume, onChange, onWindowRe
       setEdit(updated);
       return true;
     };
-    appendRef.current = async files => {
+    appendRef.current = async input => {
       if (!canEdit || !count) return;
+      const request = new AbortController();
+      const pending = edit.attachments.slice(savedAttachments);
+      const local = Array.isArray(input);
       try {
-        checkAttachments(files, edit.attachments.slice(savedAttachments));
+        if (local) checkAttachments(input, pending);
+        else checkAttachmentLimits([input.file], pending);
         const completed = complete();
         if (!completed) return;
-        setBusy(true);
+        setFileRequest({ controller: request, message: "PDF wird angehängt …" });
         setError("");
         setNotice("");
         setVersionsOpen(false);
-        const added = await readAttachments(files);
+        const files = local ? input : [await readPdfCopy(input, request.signal)];
+        if (!local) checkAttachments(files, pending);
+        const added = await readAttachments(files, request.signal);
         setEdit(appendPdfs(completed, added, sourceCount));
+        if (!local) {
+          const pages = added[0].document.numPages;
+          setNotice(`${pages} ${pages === 1 ? "Seite" : "Seiten"} als Kopie angehängt`);
+        }
       } catch (reason) {
-        setError(errorText(reason));
+        if (!request.signal.aborted) setError(errorText(reason));
       } finally {
-        setBusy(false);
+        setFileRequest(null);
       }
     };
   });
@@ -565,7 +576,7 @@ function PdfEditor({ state, focusTab, requested, onConsume, onChange, onWindowRe
     const mod = event.ctrlKey || event.metaKey;
     if (key === "escape") {
       event.preventDefault();
-      if (printing || openingWindow || switching) return close();
+      if (printing || openingWindow || fileRequest) return close();
       if (busy) return;
       if (filesOpen) setFilesOpen(false);
       else if (versionsOpen) setVersionsOpen(false);
@@ -612,7 +623,7 @@ function PdfEditor({ state, focusTab, requested, onConsume, onChange, onWindowRe
       // Canceling the attachment picker also bubbles a cancel event to this dialog.
       if (event.target !== event.currentTarget) return;
       event.preventDefault();
-      if (printing || openingWindow || switching) close();
+      if (printing || openingWindow || fileRequest) close();
       else if (filesOpen) setFilesOpen(false);
       else if (tool === "measure") selectTool("select");
       else close();
@@ -655,13 +666,14 @@ function PdfEditor({ state, focusTab, requested, onConsume, onChange, onWindowRe
       onPointerDownCapture={event => { if (macControlClick(event)) event.stopPropagation(); }}
       style={marking ? { "--pp-marker": prefs.marker } as CSSProperties : undefined}>
       {filesOpen && <PdfFileBrowser active={active}
-        busy={busy} onOpen={openDocument} onClose={() => setFilesOpen(false)} />}
+        busy={busy} onOpen={openDocument} onAppend={canEdit && count ? onAppend : undefined}
+        onClose={() => setFilesOpen(false)} />}
       {source ? <Overlay.Provider value={renderOverlay}><Pages key={preview ? "version" : "current"}
         data={preview?.file.data ?? source.data} showThumbnails={!filesOpen && thumbnails}
         ocrLayers={preview ? undefined : ocr.layers}
         onOcrReady={preview ? undefined : onOcrReady}
         layout={preview ? undefined : edit.layout} onPageChange={preview ? undefined : onPageChange}
-        attachments={preview ? undefined : edit.attachments} onAppend={preview ? undefined : onAppend} busy={busy} switching={!!switching}
+        attachments={preview ? undefined : edit.attachments} onAppend={preview ? undefined : onAppend} busy={busy} switching={!!fileRequest}
         zoom={zoom} hand={tool === "hand"} navigationRef={navigation}
         onZoom={changeZoom} onScale={setScale} onPage={setPage} onSourceCount={setSourceCount}
         onError={setError} renderOverlay={renderPage} /></Overlay.Provider>
@@ -690,8 +702,8 @@ function PdfEditor({ state, focusTab, requested, onConsume, onChange, onWindowRe
         </button>)}
       </aside>}
       {!restoring && (error || notice || busy) && <div role={error ? "alert" : "status"} className={"pp-notice" + (error ? " pp-error" : "")}>
-        {busy ? <><LoaderCircle className="pp-spin" />{printing ? "Druckansicht wird vorbereitet …" : openingWindow ? "PDF wird im eigenen Fenster geöffnet …" : switching ? "PDF wird geöffnet …" : "Bitte warten …"}</> : error || notice}
-        {(printing || openingWindow || switching) && <button type="button" onClick={close}>Abbrechen</button>}
+        {busy ? <><LoaderCircle className="pp-spin" />{printing ? "Druckansicht wird vorbereitet …" : openingWindow ? "PDF wird im eigenen Fenster geöffnet …" : fileRequest?.message ?? "Bitte warten …"}</> : error || notice}
+        {(printing || openingWindow || fileRequest) && <button type="button" onClick={close}>Abbrechen</button>}
         {!busy && <button type="button" aria-label="Hinweis schließen" onClick={() => { setError(""); setNotice(""); }}><X /></button>}
       </div>}
     </div>

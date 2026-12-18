@@ -15,8 +15,12 @@ export function checkAttachments(files: File[], pending: PdfAttachment[]) {
   if (!files.length || files.some(file => !/\.pdf$/i.test(file.name) || !file.size)) {
     throw new Error("Bitte nur PDF-Dateien mit Inhalt anhängen.");
   }
+  checkAttachmentLimits(files, pending);
+}
+
+export function checkAttachmentLimits(files: { size: number | null }[], pending: PdfAttachment[]) {
   const all = [...pending.map(part => part.file), ...files];
-  if (all.length > 20 || all.reduce((bytes, file) => bytes + file.size, 0) > 100 * 1024 * 1024) {
+  if (all.length > 20 || all.reduce((bytes, file) => bytes + (file.size ?? 0), 0) > 100 * 1024 * 1024) {
     throw new Error("Pro Speichervorgang sind bis zu 20 PDFs mit zusammen höchstens 100 MiB möglich.");
   }
 }

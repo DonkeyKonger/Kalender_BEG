@@ -1448,9 +1448,11 @@ export const api = {
     siteId: number,
     folderKey: string,
     itemId: string,
+    signal?: AbortSignal,
   ): Promise<Blob> {
     return requestBlob(
       `/sites/${siteId}/documents/folders/${encodeURIComponent(folderKey)}/items/${encodeURIComponent(itemId)}/download`,
+      signal,
     );
   },
 

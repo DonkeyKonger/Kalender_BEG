@@ -5,6 +5,15 @@ import type { PdfDocument } from "./pdfWindow";
 
 export type Path = PdfDocument["folderPath"];
 export type Entry = { id: string; name: string; file?: ProjectFolderDocumentItem };
+export type PdfCopy = { siteId: number; folderKey: string; file: ProjectFolderDocumentItem };
+
+// Use the stored PDF, including its annotations. The editor's read endpoint
+// separates those annotations from the page data for editing.
+export async function readPdfCopy({ siteId, folderKey, file }: PdfCopy, signal: AbortSignal) {
+  const blob = await api.downloadProjectFolderDocument(siteId, folderKey, file.id, signal);
+  const name = /\.pdf$/i.test(file.name) ? file.name : file.name + ".pdf";
+  return new File([blob], name, { type: "application/pdf" });
+}
 
 export async function readFolder(siteId: number, path: Path, signal: AbortSignal): Promise<Entry[]> {
   if (!path.length) {

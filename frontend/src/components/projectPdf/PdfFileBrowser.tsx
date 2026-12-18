@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, Building2, Check, ChevronDown, ChevronRight, Download, File, FileText, Folder, LoaderCircle, RefreshCw, Search, X } from "lucide-react";
+import { ArrowLeft, Building2, Check, ChevronDown, ChevronRight, CopyPlus, Download, File, FileText, Folder, LoaderCircle, RefreshCw, Search, X } from "lucide-react";
 import { api } from "../../lib/api";
 import { formatProjectFileSize, getProjectDocumentKind, triggerBrowserDownload } from "../../lib/projectFiles";
 import type { ProjectFolderDocumentItem, SiteSummary } from "../../types/site";
-import { browserDocument, readActiveSites, readFolder, siteLabel, type Entry, type Path } from "./pdfFolders";
+import { browserDocument, readActiveSites, readFolder, siteLabel, type Entry, type Path, type PdfCopy } from "./pdfFolders";
 import type { PdfDocument } from "./pdfWindow";
 import "./PdfFileBrowser.css";
 
@@ -11,10 +11,11 @@ type Props = {
   active: PdfDocument;
   busy: boolean;
   onOpen: (document: PdfDocument) => void;
+  onAppend?: (source: PdfCopy) => void;
   onClose: () => void;
 };
 
-export function PdfFileBrowser({ active, busy, onOpen, onClose }: Props) {
+export function PdfFileBrowser({ active, busy, onOpen, onAppend, onClose }: Props) {
   const [sites, setSites] = useState<SiteSummary[]>();
   const [siteId, setSiteId] = useState(active.siteId);
   const [path, setPath] = useState<Path>(active.folderPath);
@@ -120,18 +121,29 @@ export function PdfFileBrowser({ active, busy, onOpen, onClose }: Props) {
           <Folder /><span>{name}</span><ChevronRight />
         </button>;
         const pdf = getProjectDocumentKind(file) === "pdf" || /\.pdf$/i.test(name);
-        const current = siteId === active.siteId && path[0].id === active.folderKey && id === active.item.id;
         const size = formatProjectFileSize(file.size);
-        return <button key={id} type="button" title={pdf ? name : name + " herunterladen"}
-          aria-current={current ? "true" : undefined} disabled={!pdf && !!downloading} onClick={() => {
+        if (!pdf) return <button key={id} type="button" title={name + " herunterladen"}
+          disabled={!!downloading} onClick={() => void download(file)}>
+          <File /><span>{name}<small>{size}</small></span>
+          {downloading === id ? <LoaderCircle className="pp-spin" /> : <Download />}
+        </button>;
+        const folderKey = path[0].id;
+        const current = siteId === active.siteId && folderKey === active.folderKey && id === active.item.id;
+        return <div key={id} className="pp-files-pdf">
+          <button type="button" title={name} aria-current={current ? "true" : undefined} onClick={() => {
             if (current) return onClose();
-            if (!pdf) return void download(file);
             if (site) onOpen(browserDocument(active.userId, site, path, file));
           }}>
-          {pdf ? <FileText /> : <File />}
-          <span>{name}<small>{[current ? "Geöffnet" : "", size].filter(Boolean).join(" · ")}</small></span>
-          {current ? <Check /> : !pdf && (downloading === id ? <LoaderCircle className="pp-spin" /> : <Download />)}
-        </button>;
+            <FileText />
+            <span>{name}<small>{[current ? "Geöffnet" : "", size].filter(Boolean).join(" · ")}</small></span>
+            {current && <Check />}
+          </button>
+          <button type="button" className="pp-files-append" disabled={!onAppend}
+            title="Gespeicherte PDF als Kopie anhängen" aria-label={`„${name}“ als Kopie anhängen`}
+            onClick={() => onAppend?.({ siteId, folderKey, file })}>
+            <CopyPlus />
+          </button>
+        </div>;
       })}
     </div>
   </aside>;

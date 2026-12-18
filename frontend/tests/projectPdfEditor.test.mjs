@@ -212,6 +212,53 @@ test("the browser requests only the active site's selected folder, including arb
   assert.equal(folders.browserDocument(5, site, [roots[1]], file).parentId, null);
 });
 
+test("the browser copies the stored PDF from the selected project and only saves to the active document", async t => {
+  const { signal } = new AbortController();
+  const bytes = new Uint8Array([37, 80, 68, 70, 45, 0, 255, 128]);
+  const reads = [];
+  globalThis.__projectPdfFolders = {
+    downloadProjectFolderDocument: async (...args) => {
+      reads.push(args);
+      return new Blob([bytes]);
+    },
+  };
+  t.after(() => { delete globalThis.__projectPdfFolders; });
+  const source = { siteId: 2, folderKey: "drawings", file: { id: "plan", name: "Plan.PDF" } };
+  const copy = await folders.readPdfCopy(source, signal);
+  assert.deepEqual(reads, [[2, "drawings", "plan", signal]]);
+  assert.equal(copy.name, "Plan.PDF");
+  assert.equal(copy.type, "application/pdf");
+  const saved = [];
+  globalThis.__projectPdfAuthenticatedFetch = async (path, options) => {
+    saved.push([options.method, path, options.body]);
+    return jsonResponse({ etag: "new" });
+  };
+  await apiModule.projectPdfApi(1, "offers", "target").save("original", [], false,
+    { basePages: 3, files: [{ file: copy, document: { numPages: 2 } }] });
+  assert.equal(saved.length, 1);
+  const [[method, path, body]] = saved;
+  assert.equal(method, "PUT");
+  assert.equal(path, "/sites/1/documents/folders/offers/items/target/pdf/append");
+  assert.deepEqual(new Uint8Array(await body.get("files").arrayBuffer()), bytes);
+  assert.deepEqual(JSON.parse(await body.get("metadata").text()).page_counts, [3, 2]);
+});
+
+test("PDF copies support extensionless files and propagate aborted reads", async t => {
+  const controller = new AbortController();
+  globalThis.__projectPdfFolders = {
+    downloadProjectFolderDocument: async (_site, _folder, _id, signal) => {
+      signal.throwIfAborted();
+      return new Blob(["%PDF-1.7"]);
+    },
+  };
+  t.after(() => { delete globalThis.__projectPdfFolders; });
+  const source = { siteId: 1, folderKey: "offers", file: { id: "a", name: "Anlage", mime_type: "application/pdf" } };
+  assert.equal((await folders.readPdfCopy(source, controller.signal)).name, "Anlage.pdf");
+  assert.equal(source.file.name, "Anlage");
+  controller.abort();
+  await assert.rejects(folders.readPdfCopy(source, controller.signal), { name: "AbortError" });
+});
+
 test("file browser sits immediately left of pages and the two panels are mutually exclusive", () => {
   const calls = [];
   for (const filesOpen of [false, true]) {
