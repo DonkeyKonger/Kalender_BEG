@@ -47,9 +47,8 @@ html:has(.project-pdf-viewer[open]) { overflow: hidden; }
   min-width: 0;
   display: flex;
   align-items: center;
-  align-self: stretch;
 }
-.pp-tabs { flex: 1; gap: 5px; margin-block: -6px; position: relative; }
+.pp-tabs { flex: 1; gap: 5px; position: relative; }
 .pp-tab-list {
   flex: 0 1 auto;
   overflow-x: auto;
@@ -69,7 +68,6 @@ html:has(.project-pdf-viewer[open]) { overflow: hidden; }
 .project-pdf-viewer .pp-title .pp-tab button[role="tab"] {
   flex: 1;
   min-width: 0;
-  height: 100%;
   font-weight: 500;
   justify-content: flex-start;
   background: transparent;
@@ -362,12 +360,11 @@ html:has(.project-pdf-viewer[open]) { overflow: hidden; }
   .pp-title .pp-caption, .pp-tools .pp-caption { display: none; }
 }
 @media (max-width: 850px) {
-  .pp-title { flex-wrap: wrap; justify-content: flex-end; }
+  .pp-title { flex-wrap: wrap; justify-content: flex-end; row-gap: 3px; }
   .pp-tabs {
     order: -1;
     flex: 1 0 100%;
-    height: 40px;
-    margin: -6px -12px 0;
+    padding-bottom: 3px;
     border-bottom: 1px solid #ffffff24;
   }
   .pp-title > button:first-child[aria-label="Zurück zu Projektdateien"] { margin-right: auto; }
