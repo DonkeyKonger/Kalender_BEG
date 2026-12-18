@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { useMatch } from "react-router-dom";
 
 import { useAuth } from "../auth/AuthContext";
 import { canAccessMainPage } from "../auth/permissions";
@@ -19,8 +20,10 @@ export function DashboardMessageCountProvider({ children }: { children: ReactNod
   const { user } = useAuth();
   const [state, setState] = useState<DashboardMessageCountState>({ userId: null, count: 0 });
   const refreshRef = useRef<() => void>(() => undefined);
+  const pdfWindow = useMatch("/pdf-viewer");
   const enabled = Boolean(
     user
+    && !pdfWindow
     && DASHBOARD_MESSAGE_ROLES.includes(user.role)
     && (canAccessMainPage(user, "overview") || canAccessMainPage(user, "miscellaneous")),
   );

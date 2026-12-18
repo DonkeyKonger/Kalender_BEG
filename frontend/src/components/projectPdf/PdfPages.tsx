@@ -40,10 +40,13 @@ type PageSize = {
   height: number;
 };
 
+export type PageCenter = { x: number; y: number };
 export type PdfPagesNavigation = {
-  goTo: (page: number) => void;
+  goTo: (page: number, center?: PageCenter) => void;
+  centerOfView: (page: number) => PageCenter | undefined;
   anchorZoom: () => void;
   pages: OcrTarget[];
+  sourcePages: OcrTarget[];
 };
 
 export type PdfPagesProps = {
@@ -501,8 +504,18 @@ export function PdfPages({
   // At low zoom several sheets may fit. Keep an explicitly selected sheet
   // active until the user actually scrolls away from the navigation target.
   const navigationTop = useRef<number | null>(null);
+  // Keep the same point in view when a plan moves to a differently sized window.
+  const centerOfView = useCallback((page: number) => {
+    const element = pageElementsRef.current.get(page);
+    const viewport = viewportRef.current;
+    if (!element || !viewport || !element.offsetWidth || !element.offsetHeight) return;
+    return {
+      x: clamp((viewport.scrollLeft + viewport.clientWidth / 2 - element.offsetLeft) / element.offsetWidth, 0, 1),
+      y: clamp((viewport.scrollTop + viewport.clientHeight / 2 - element.offsetTop) / element.offsetHeight, 0, 1),
+    };
+  }, []);
   const goTo = useCallback(
-    (requestedPage: number) => {
+    (requestedPage: number, center?: PageCenter) => {
       if (pageCount <= 0) return;
       const page = clamp(Number.isFinite(requestedPage) ? Math.round(requestedPage) : 1, 1, pageCount);
       const element = pageElementsRef.current.get(page);
@@ -510,8 +523,8 @@ export function PdfPages({
       if (!element || !viewport) return;
       setActivePage(page);
       viewport.scrollTo({
-        top: Math.max(0, element.offsetTop - PAGE_GAP),
-        left: Math.max(0, element.offsetLeft + element.offsetWidth / 2 - viewport.clientWidth / 2),
+        top: Math.max(0, element.offsetTop + (center ? element.offsetHeight * center.y - viewport.clientHeight / 2 : -PAGE_GAP)),
+        left: Math.max(0, element.offsetLeft + element.offsetWidth * (center?.x ?? 0.5) - viewport.clientWidth / 2),
         behavior: "instant",
       });
       navigationTop.current = viewport.scrollTop;
@@ -616,12 +629,12 @@ export function PdfPages({
   );
 
   useLayoutEffect(() => {
-    const navigation: PdfPagesNavigation = { goTo, anchorZoom, pages };
+    const navigation: PdfPagesNavigation = { goTo, centerOfView, anchorZoom, pages, sourcePages };
     navigationRef.current = navigation;
     return () => {
       if (navigationRef.current === navigation) navigationRef.current = null;
     };
-  }, [anchorZoom, goTo, navigationRef, pages]);
+  }, [anchorZoom, centerOfView, goTo, navigationRef, pages, sourcePages]);
 
   const handleWheel = useCallback(
     (event: WheelEvent) => {

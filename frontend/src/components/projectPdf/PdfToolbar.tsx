@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  ArrowLeft, ArrowUpRight, Bold, Check, ChevronDown, Circle, Eraser, FileText, Hand,
+  ArrowLeft, ArrowUpRight, Bold, Check, ChevronDown, Circle, Eraser, ExternalLink, FileText, Hand,
   Highlighter, History, Italic, LoaderCircle, MessageSquare, Minus, MousePointer2,
   PaintBucket, PanelLeft, Pencil, Printer, Redo2, Ruler, Save, ScanText, Slash, Square, Type, Underline, Undo2, X,
 } from "lucide-react";
@@ -14,6 +14,7 @@ type Props = {
   canUndo: boolean; canRedo: boolean; versionsOpen: boolean; preview: boolean;
   onClose: () => void; onSave: (flatten: boolean) => void; onVersions: () => void;
   printing: boolean; onPrint: () => void;
+  openingWindow: boolean; onDetach?: () => void;
   onUndo: () => void; onRedo: () => void;
   thumbnails: boolean; onThumbnails: () => void;
   scale: number; zoom: PdfZoom; onZoom: (zoom: PdfZoom) => void;
@@ -128,8 +129,11 @@ export function PdfToolbar(p: Props) {
   );
   return <>
     <header className="pp-title">
-      <button type="button" disabled={p.busy} onClick={p.onClose} aria-label="Zurück zu Projektdateien"><ArrowLeft />Projektdateien</button>
-      <i /><FileText className="pp-file" /><strong title={p.fileName}>{p.fileName}</strong>
+      {p.onDetach && <>
+        <button type="button" disabled={p.busy} onClick={p.onClose} aria-label="Zurück zu Projektdateien"><ArrowLeft />Projektdateien</button>
+        <i />
+      </>}
+      <FileText className="pp-file" /><strong title={p.fileName}>{p.fileName}</strong>
       {p.dirty && <span className="pp-edited" title="Ungespeicherte Änderungen">Bearbeitet</span>}
       <div className="pp-spacer" />
       <button type="button" title="Rückgängig" aria-label="Rückgängig" disabled={!p.canUndo} onClick={p.onUndo}><Undo2 /></button>
@@ -141,7 +145,7 @@ export function PdfToolbar(p: Props) {
       </button>
       <div className="pp-save">
         <button type="button" disabled={!p.ready || !p.dirty || p.busy || p.preview} onClick={() => p.onSave(false)}>
-          {p.busy && !p.printing ? <LoaderCircle className="pp-spin" /> : <Save />}Speichern
+          {p.busy && !p.printing && !p.openingWindow ? <LoaderCircle className="pp-spin" /> : <Save />}Speichern
         </button>
         <Popover name="save-menu" label="Speicheroptionen" content={null} align="right" disabled={!p.ready || p.busy || p.preview}>
           <button type="button" disabled={!p.dirty} onClick={() => p.onSave(false)}>
@@ -152,6 +156,11 @@ export function PdfToolbar(p: Props) {
           </button>
         </Popover>
       </div>
+      {p.onDetach && <button type="button" aria-label="In eigenem Fenster öffnen"
+        title={p.ocrProgress ? "Nach der Texterkennung in eigenem Fenster öffnen" : "In eigenem Fenster öffnen"}
+        disabled={!p.ready || p.busy || !!p.ocrProgress} onClick={p.onDetach}>
+        {p.openingWindow ? <LoaderCircle className="pp-spin" /> : <ExternalLink />}
+      </button>}
       <button type="button" title="Schließen" aria-label="PDF schließen" disabled={p.busy} onClick={p.onClose}><X /></button>
     </header>
     <div className="pp-tools">

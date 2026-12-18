@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import type { PDFDocumentProxy, PDFWorker } from "pdfjs-dist";
 import { loadCompatiblePdfJs } from "../../lib/pdfJsCompatibility";
 import type { Editor } from "./editor";
@@ -64,7 +64,7 @@ export function usePdfAttachments({ attachments, redo }: Editor) {
     void Promise.allSettled(tasks).then(() => current?.destroy());
   }, []);
 
-  return async (files: File[]) => {
+  return useCallback(async (files: File[]) => {
     const pdfjs = await loadCompatiblePdfJs();
     const current = worker.current ??= new pdfjs.PDFWorker();
     const added: PdfAttachment[] = [];
@@ -77,5 +77,5 @@ export function usePdfAttachments({ attachments, redo }: Editor) {
       for (const part of added) void part.document.loadingTask.destroy();
       throw error;
     }
-  };
+  }, []);
 }

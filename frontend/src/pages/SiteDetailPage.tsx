@@ -5,6 +5,7 @@ import { KiloPositionDialog } from "../components/KiloPositionDialog";
 import "../components/MaterialOrderEntry.css";
 import { ProjectFolderAccessMenu, type FolderAccessMenuTarget } from "../components/ProjectFolderAccessMenu";
 import { ProjectDocumentFilename } from "../components/ProjectDocumentFilename";
+import { pdfFolderChannel } from "../components/projectPdf/pdfWindow";
 import { ProjectFolderPhotoGrid } from "../components/ProjectFolderPhotoGrid";
 import { useProjectDocumentDrag, type ProjectDocumentDrag } from "./useProjectDocumentDrag";
 import { applyDocumentMoves, PROJECT_DOCUMENT_DRAG_TYPE } from "../lib/projectDocumentMove";
@@ -2870,6 +2871,24 @@ function ProjectFolderDocumentBrowser({
   const currentLevel = folderStack.length > 0 ? folderStack[folderStack.length - 1] : undefined;
   const sourceDocuments = currentLevel?.documents ?? documents;
   const currentLocation = { folderKey: folder.folder_key, parentId: currentLevel?.itemId ?? null };
+  const applyPdfSave = useCallback((saved: ProjectFolderDocumentItem, originalId: string, parentId: string | null) => {
+    if (saved.id !== originalId) window.dispatchEvent(new Event("project-files-changed"));
+    setRenamedItems(items => items[saved.id] ? { ...items, [saved.id]: { ...saved, caption: items[saved.id].caption } } : items);
+    if (!parentId) {
+      onPdfSaved(saved);
+      return;
+    }
+    setFolderStack(stack => stack.map(level => level.itemId !== parentId ? level : {
+      ...level, documents: withSavedPdf(level.documents, saved),
+    }));
+  }, [onPdfSaved]);
+  useEffect(() => {
+    if (!user || !canEditMainPage(user, "sites")) return;
+    const channel = pdfFolderChannel({ userId: user.id, siteId, folderKey: folder.folder_key });
+    if (!channel) return;
+    channel.onmessage = ({ data }) => applyPdfSave(data.saved, data.originalId, data.parentId);
+    return () => channel.close();
+  }, [user, siteId, folder.folder_key, applyPdfSave]);
   const currentDocuments = useMemo(() => sourceDocuments ? {
     ...sourceDocuments,
     items: sourceDocuments.items.filter((item) => !deletedItemIds.has(item.id))
@@ -3148,18 +3167,8 @@ function ProjectFolderDocumentBrowser({
       {pdfFile && user && createPortal(
         <Suspense fallback={<div role="status" className="project-record-empty-state">PDF wird geöffnet …</div>}>
           <ProjectPdfViewer key={`${user.id}:${pdfFile.id}`} userId={user.id} siteId={siteId} folderKey={folder.folder_key} item={pdfFile}
-            onClose={() => setPdfFile(null)}
-            onSaved={(saved) => {
-              if (saved.id !== pdfFile.id) window.dispatchEvent(new Event("project-files-changed"));
-              setRenamedItems((items) => items[saved.id] ? { ...items, [saved.id]: { ...saved, caption: items[saved.id].caption } } : items);
-              if (!currentLevel) {
-                onPdfSaved(saved);
-                return;
-              }
-              setFolderStack((stack) => stack.map((level) => level.itemId !== currentLevel.itemId ? level : {
-                ...level, documents: withSavedPdf(level.documents, saved),
-              }));
-            }} />
+            parentId={currentLocation.parentId} onClose={() => setPdfFile(null)}
+            onSaved={saved => applyPdfSave(saved, pdfFile.id, currentLocation.parentId)} />
         </Suspense>, document.body)}
       {createFolderOpen ? (
         <ProjectFolderCreateDialog parentName={currentFolderTitle} onCreate={handleCreateFolder} onClose={() => setCreateFolderOpen(false)} />

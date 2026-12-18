@@ -4,14 +4,14 @@ import type { PdfAttachment } from "./pdfAttachments";
 import { fitNote, noteFont, NOTE_PADDING, wrapText } from "./annotations";
 
 export type Draft = { index: number; value: Note; width: number; height: number };
-type Snapshot = {
+type Snapshot<A = PdfAttachment> = {
   items: Annotation[];
-  attachments: PdfAttachment[];
+  attachments: A[];
   layout?: PageEntry[];
 };
-export type Editor = Snapshot & {
-  undo: Snapshot[];
-  redo: Snapshot[];
+export type Editor<A = PdfAttachment> = Snapshot<A> & {
+  undo: Snapshot<A>[];
+  redo: Snapshot<A>[];
   selected: number;
   draft: Draft | null;
 };

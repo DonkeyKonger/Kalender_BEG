@@ -4,7 +4,9 @@ export function printPdf(file: Blob, dialog: HTMLDialogElement, signal: AbortSig
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
     // Sandboxed calendars can print HTML, but cannot load the PDF plugin.
-    const renderPages = navigator.pdfViewerEnabled === false || window.frameElement?.hasAttribute("sandbox");
+    // The local pop-up inherits the calendar sandbox even outside the iframe.
+    const renderPages = import.meta.env?.VITE_LOCAL_TEST_MODE === "isolated" ||
+      navigator.pdfViewerEnabled === false || window.frameElement?.hasAttribute("sandbox");
     const frame = document.createElement("iframe");
     frame.title = "PDF-Druckansicht";
     frame.tabIndex = -1;

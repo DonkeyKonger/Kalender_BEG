@@ -4,9 +4,10 @@ import { loadCompatiblePdfJs } from "../../lib/pdfJsCompatibility";
 import type { ProjectFolderDocumentItem } from "../../types/site";
 import { defaults, isNote, preferencesFor, selectedTextMarks, type Preferences, type Tool } from "./annotations";
 import { appendPdfs, changeDraft, changePage, editor, finishDraft, historyStep, NOTE_OVERFLOW_MESSAGE, record, remove, replace, type Draft, type Editor, type PageChange } from "./editor";
-import { pageUpdate, type PageEntry } from "./pageLayout";
+import { pageUpdate } from "./pageLayout";
+import { mapAttachments, openPdfWindow, restoreEditor, type PdfLocation, type PdfWindowState, type ViewerSource } from "./pdfWindow";
 import { checkAttachments, usePdfAttachments } from "./pdfAttachments";
-import type { OcrTarget } from "./ocrLayout";
+import { ocrKey, type OcrPage, type OcrTarget } from "./ocrLayout";
 import { usePdfOcr } from "./usePdfOcr";
 import { AnnotationLayer, type Entry } from "./AnnotationLayer";
 import { PdfPages, type PdfPagesNavigation, type PdfPagesProps } from "./PdfPages";
@@ -24,11 +25,10 @@ const renderPage: PdfPagesProps["renderOverlay"] = (...args) => (
   <Overlay.Consumer>{render => render(...args)}</Overlay.Consumer>
 );
 
-type ViewerProps = {
-  userId: number;
-  siteId: number;
-  folderKey: string;
-  item: ProjectFolderDocumentItem;
+type ViewerProps = PdfLocation & {
+  item: PdfWindowState["item"];
+  initial?: PdfWindowState;
+  onWindowReady?: (success: boolean) => void;
   onClose: () => void;
   onSaved: (item: ProjectFolderDocumentItem) => void;
 };
@@ -56,25 +56,28 @@ function formatVersion(v: Version) {
   return v.modified ? new Date(v.modified).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" }) : "Version " + v.id;
 }
 
-export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSaved, onClose }: ViewerProps) {
+export default function ProjectPdfViewer({ userId, siteId, folderKey, parentId, item, initial, onWindowReady, onSaved, onClose }: ViewerProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const navigation = useRef<PdfPagesNavigation | null>(null);
   const api = useMemo(() => projectPdfApi(siteId, folderKey, item.id), [siteId, folderKey, item.id]);
-  const [source, setSource] = useState<(PdfSource & { savedAttachments?: number; savedLayout?: PageEntry[] }) | null>(null);
-  const [preview, setPreview] = useState<{ file: PdfSource; version: Version } | null>(null);
+  const [source, setSource] = useState<ViewerSource | null>(null);
+  const [preview, setPreview] = useState<{ file: PdfSource; version: Version } | null>(initial?.preview ?? null);
+  const [openingWindow, setOpeningWindow] = useState<AbortController | null>(null);
+  const initialPage = useRef(initial?.page);
+  const initialOcr = useRef(initial?.ocrPages);
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [versions, setVersions] = useState<Version[] | null>(null);
   const [working, setBusy] = useState(false);
   const [printing, setPrinting] = useState(false);
   const printRequest = useRef<AbortController | null>(null);
-  const busy = working || printing;
+  const busy = working || printing || !!openingWindow;
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const ocr = usePdfOcr({ userId, siteId, folderKey, itemId: item.id }, setNotice, setError);
   const [reload, setReload] = useState(0);
   const [page, setPage] = useState(1);
   const [sourceCount, setSourceCount] = useState(0);
-  const [zoom, setZoom] = useState(() => readPdfZoom(userId));
+  const [zoom, setZoom] = useState(() => initial?.zoom ?? readPdfZoom(userId));
   const [scale, setScale] = useState(typeof zoom === "number" ? zoom : 1);
   const changeZoom = useCallback((next: PdfZoom) => {
     setZoom(next);
@@ -85,10 +88,10 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
     navigation.current?.anchorZoom();
     changeZoom(next);
   }, [zoom, changeZoom]);
-  const [thumbnails, setThumbnails] = useState(true);
-  const [tool, setTool] = useState<Tool>("highlight");
-  const [measureRatio, setMeasureRatio] = useState<number | null>(null);
-  const [prefs, setPrefs] = useState(defaults);
+  const [thumbnails, setThumbnails] = useState(initial?.thumbnails ?? true);
+  const [tool, setTool] = useState<Tool>(initial?.tool ?? "highlight");
+  const [measureRatio, setMeasureRatio] = useState<number | null>(initial?.measureRatio ?? null);
+  const [prefs, setPrefs] = useState(initial?.prefs ?? defaults);
   const [edit, setEdit] = useState(() => editor([]));
   const count = sourceCount && !preview && edit.layout ? edit.layout.length : sourceCount;
   const readAttachments = usePdfAttachments(edit);
@@ -116,6 +119,7 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
       modal.close();
     };
   }, []);
+  useEffect(() => () => openingWindow?.abort(), [openingWindow]);
   useEffect(() => {
     // Closing a popover can put focus on the document body, outside the dialog.
     const modal = dialog.current;
@@ -142,15 +146,33 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
   useEffect(() => {
     const controller = new AbortController();
     void loadCompatiblePdfJs().catch(() => undefined);
-    api.read(controller.signal).then(file => {
+    async function load() {
+      if (initial && !reload) {
+        // Let StrictMode discard its first mount before starting any PDF.js workers.
+        await Promise.resolve();
+        if (controller.signal.aborted) return;
+        const restored = await restoreEditor(initial.edit, readAttachments);
+        if (controller.signal.aborted) return;
+        setSource(initial.source);
+        setEdit(restored);
+        return;
+      }
+      const file = await api.read(controller.signal);
       if (controller.signal.aborted) return;
       setSource(file);
       setEdit(editor(file.annotations));
-    }).catch(reason => {
+    }
+    void load().catch(reason => {
       if (!controller.signal.aborted) setError(errorText(reason));
     });
     return () => controller.abort();
-  }, [api, reload]);
+  }, [api, reload, initial, readAttachments]);
+  useLayoutEffect(() => {
+    if (!initialPage.current || (!count && !error)) return;
+    if (count) navigation.current?.goTo(initialPage.current, initial?.center);
+    initialPage.current = undefined;
+    onWindowReady?.(!!count);
+  }, [count, error, initial, onWindowReady]);
   useEffect(() => {
     if (!versionsOpen) return;
     const controller = new AbortController();
@@ -175,7 +197,32 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
     return () => window.clearTimeout(timer);
   }, [notice]);
 
+  async function detach() {
+    if (initial || !source || !count || busy || ocr.progress) return;
+    const request = new AbortController();
+    setOpeningWindow(request);
+    setError("");
+    setNotice("");
+    try {
+      await openPdfWindow({
+        userId, siteId, folderKey, parentId, item: { id: item.id, name: item.name },
+        source, preview, edit: mapAttachments(edit, part => part.file),
+        page, center: navigation.current?.centerOfView(page), zoom, thumbnails, measureRatio, prefs, tool,
+        ocrPages: ocr.layers.size ? navigation.current?.sourcePages.map(target => ocr.layers.get(ocrKey(target))) : undefined,
+      }, request.signal);
+      onClose();
+    } catch (reason) {
+      if (!request.signal.aborted) setError(errorText(reason));
+    } finally {
+      setOpeningWindow(null);
+    }
+  }
+
   function close() {
+    if (openingWindow) {
+      openingWindow.abort();
+      return;
+    }
     if (printing) {
       printRequest.current?.abort();
       setPrinting(false);
@@ -245,7 +292,18 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
       // save, even when extra pages have since been inserted or rearranged.
       const unsaved = edit.attachments.slice(savedAttachments).reduce((sum, pdf) => sum + pdf.document.numPages, 0);
       const savedPages = source.savedLayout?.map(entry => pages[entry.page - 1]) ?? pages.slice(0, pages.length - unsaved);
-      ocr.bind(source.etag, savedPages);
+      // PDF.js assigns fresh IDs in the new window. Match physical pages before
+      // applying the current order so undo and unsaved attachments still line up.
+      if (initialOcr.current) {
+        const layers = new Map<string, OcrPage>();
+        initialOcr.current.forEach((layer, index) => {
+          if (layer && pages[index]) layers.set(ocrKey(pages[index]), layer);
+        });
+        initialOcr.current = undefined;
+        ocr.bind(source.etag, savedPages, false, layers);
+      } else {
+        ocr.bind(source.etag, savedPages);
+      }
     };
     pageChangeRef.current = change => {
       if (!canEdit || !count) return false;
@@ -393,7 +451,7 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
     const mod = event.ctrlKey || event.metaKey;
     if (key === "escape") {
       event.preventDefault();
-      if (printing) return close();
+      if (printing || openingWindow) return close();
       if (busy) return;
       if (versionsOpen) setVersionsOpen(false);
       else if (preview) setPreview(null);
@@ -439,7 +497,7 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
       // Canceling the attachment picker also bubbles a cancel event to this dialog.
       if (event.target !== event.currentTarget) return;
       event.preventDefault();
-      if (printing) close();
+      if (printing || openingWindow) close();
       else if (tool === "measure") selectTool("select");
       else close();
     }}>
@@ -448,6 +506,7 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
         canUndo={canEdit && !edit.draft && !!edit.undo.length} canRedo={canEdit && !edit.draft && !!edit.redo.length}
         onUndo={() => setEdit(historyStep(edit, "undo"))} onRedo={() => setEdit(historyStep(edit, "redo"))}
         onClose={close} onSave={save} printing={printing} onPrint={printDocument} versionsOpen={versionsOpen}
+        openingWindow={!!openingWindow} onDetach={initial ? undefined : detach}
         onVersions={() => {
           if (!complete()) return;
           setVersions(null);
@@ -508,8 +567,8 @@ export default function ProjectPdfViewer({ userId, siteId, folderKey, item, onSa
         </button>)}
       </aside>}
       {(error || notice || busy) && <div role={error ? "alert" : "status"} className={"pp-notice" + (error ? " pp-error" : "")}>
-        {busy ? <><LoaderCircle className="pp-spin" />{printing ? "Druckansicht wird vorbereitet …" : "Bitte warten …"}</> : error || notice}
-        {printing && <button type="button" onClick={close}>Abbrechen</button>}
+        {busy ? <><LoaderCircle className="pp-spin" />{printing ? "Druckansicht wird vorbereitet …" : openingWindow ? "PDF wird im eigenen Fenster geöffnet …" : "Bitte warten …"}</> : error || notice}
+        {(printing || openingWindow) && <button type="button" onClick={close}>Abbrechen</button>}
         {!busy && <button type="button" aria-label="Hinweis schließen" onClick={() => { setError(""); setNotice(""); }}><X /></button>}
       </div>}
     </div>

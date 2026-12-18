@@ -22,6 +22,7 @@ import { PersonsPage } from "./pages/PersonsPage";
 import { SitesPage } from "./pages/SitesPage";
 import { WarehousePage } from "./pages/WarehousePage";
 
+const PdfWindowPage = lazy(() => import("./components/projectPdf/PdfWindowPage"));
 const MatrixPage = lazy(() =>
   import("./pages/MatrixPage").then((module) => ({ default: module.MatrixPage })),
 );
@@ -49,6 +50,9 @@ export function App() {
         <Route path="/change-password" element={<PasswordChangePage />} />
       </Route>
       <Route element={<ProtectedRoute />}>
+        <Route element={<ProtectedRoute roles={["admin", "project_manager", "office"]} officePermission="sites" />}>
+          <Route path="pdf-viewer" element={<Suspense fallback={<div className="screen-state">PDF wird geöffnet …</div>}><PdfWindowPage /></Suspense>} />
+        </Route>
         <Route element={<ProtectedRoute roles={["warehouse"]} />}>
           <Route path="warehouse" element={<WarehousePage />} />
         </Route>

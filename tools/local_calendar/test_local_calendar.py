@@ -116,6 +116,8 @@ class SafetyTests(unittest.TestCase):
         css = (HERE / "assets/shell.css").read_text()
         self.assertIn("TESTKALENDER", html)
         self.assertIn('<iframe src="/"', html)
+        self.assertIn("allow-popups", html)
+        self.assertNotIn("allow-popups-to-escape-sandbox", html)
         self.assertIn("min-height: 0", css)
         self.assertIn("height: 100dvh", css)
         self.assertNotIn("password", html)

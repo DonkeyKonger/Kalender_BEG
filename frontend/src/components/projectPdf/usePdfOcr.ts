@@ -37,17 +37,17 @@ export function usePdfOcr(
 
   // Bind only after an authorized read or a confirmed, non-flattening save.
   // Unsaved attachments use PDF.js identities until their page order is stored.
-  function bind(etag: string, pages: OcrTarget[], saved = false) {
+  function bind(etag: string, pages: OcrTarget[], saved = false, transferred?: Map<string, OcrPage>) {
     if (!pages.length || (!saved && stored.current)) return;
     if (saved && !stored.current) return;
     const cache = projectPdfOcrCache.open(scope.userId, scope.siteId, scope.folderKey, scope.itemId, etag);
     const pageNumbers = new Map(pages.map((target, i) => [ocrKey(target), i + 1]));
-    const current = new Map<string, OcrPage>();
-    if (saved) {
+    const current = transferred ?? new Map<string, OcrPage>();
+    if (saved || transferred) {
       // The server separates editable annotations from the unchanged page content.
       // Carry over just the committed pages, including any newly appended files.
       for (const [key, number] of pageNumbers) {
-        const layer = stored.current?.layers.get(key);
+        const layer = (transferred ?? stored.current?.layers)?.get(key);
         if (layer) {
           current.set(key, layer);
           cache.write(number, layer);

@@ -169,6 +169,24 @@ test("Drucken sits beside Speichern and is available for clean files, drafts and
   assert.equal(prints, 3);
 });
 
+test("detach sits between save and close and is only available in a ready calendar viewer", () => {
+  let opened = 0;
+  const props = { tool: "select", mode: "select", prefs: annotations.defaults, ready: true, busy: false,
+    onDetach: () => opened++ };
+  const buttons = changes => elements(PdfToolbar({ ...props, ...changes }))
+    .find(node => node.type === "header").props.children.filter(child => child?.props);
+  const button = changes => buttons(changes).find(node => node.props["aria-label"] === "In eigenem Fenster öffnen");
+  assert.equal(button().props.disabled, false);
+  assert.deepEqual(buttons().slice(-3).map(node => node.props["aria-label"] ?? node.props.className),
+    ["pp-save", "In eigenem Fenster öffnen", "PDF schließen"]);
+  for (const change of [{ ready: false }, { busy: true }, { ocrProgress: { page: 1 } }]) {
+    assert.equal(button(change).props.disabled, true);
+  }
+  assert.equal(button({ onDetach: undefined }), undefined);
+  button({ dirty: true }).props.onClick();
+  assert.equal(opened, 1);
+});
+
 test("the print frame retains the PDF until afterprint, next interaction, failure or close", async t => {
   const previousWindow = globalThis.window;
   globalThis.window = globalThis;
