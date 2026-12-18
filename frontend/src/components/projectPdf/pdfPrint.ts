@@ -50,9 +50,9 @@ export function printPdf(file: Blob, dialog: HTMLDialogElement, signal: AbortSig
           await preparePrintPages(file, target.document, objectUrl, signal);
           signal.throwIfAborted();
         }
-        // Safari may return before the dialog closes. Some PDF viewers omit
-        // afterprint, so also release on the next interaction in the editor.
-        target.addEventListener("afterprint", dispose, { once: true });
+        // Firefox allows print() on its protected PDF viewer but blocks access
+        // to its events. In that case the next editor interaction cleans up.
+        if (frame.contentDocument) target.addEventListener("afterprint", dispose, { once: true });
         dialog.addEventListener("pointerdown", dispose, { capture: true, once: true });
         dialog.addEventListener("keydown", dispose, { capture: true, once: true });
         target.print();

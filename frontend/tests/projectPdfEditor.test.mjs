@@ -309,7 +309,8 @@ test("the print frame retains the PDF until afterprint, next interaction, failur
   t.mock.method(document, "createElement", tag => {
     assert.equal(tag, "iframe");
     return Object.assign(new EventTarget(), {
-      style: {}, setAttribute() {}, remove: t.mock.fn(), contentWindow: Object.assign(new EventTarget(), { print }),
+      style: {}, setAttribute() {}, remove: t.mock.fn(), contentDocument: {},
+      contentWindow: Object.assign(new EventTarget(), { print }),
     });
   });
   for (const end of ["afterprint", "pointerdown", "error", "abort"]) {
@@ -328,6 +329,35 @@ test("the print frame retains the PDF until afterprint, next interaction, failur
     assert.equal(revoke.mock.calls.at(-1).arguments[0], frame.src);
   }
   assert.equal(print.mock.callCount(), 2);
+});
+
+test("Firefox can print a protected PDF frame without exposing afterprint events", async t => {
+  const previousWindow = globalThis.window;
+  globalThis.window = globalThis;
+  t.after(() => {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  });
+  const print = t.mock.fn();
+  const revoke = t.mock.method(URL, "revokeObjectURL");
+  const dialog = Object.assign(new EventTarget(), { append: frame => frame.dispatchEvent(new Event("load")) });
+  const frame = Object.assign(new EventTarget(), {
+    style: {}, setAttribute() {}, remove: t.mock.fn(), contentDocument: null,
+    contentWindow: {
+      print,
+      get addEventListener() { throw new DOMException("Permission denied", "SecurityError"); },
+    },
+  });
+  t.mock.method(document, "createElement", () => frame);
+  const controller = new AbortController();
+  await printPdf(new Blob(["%PDF-"], { type: "application/pdf" }), dialog, controller.signal);
+  assert.equal(print.mock.callCount(), 1);
+  assert.match(frame.src, /^blob:/);
+  assert.equal(frame.remove.mock.callCount(), 0);
+  dialog.dispatchEvent(new Event("keydown"));
+  controller.abort();
+  assert.equal(frame.remove.mock.callCount(), 1);
+  assert.deepEqual(revoke.mock.calls.map(call => call.arguments[0]), [frame.src]);
 });
 
 test("the PDF toolbar has a single zoom dropdown with both adaptive and percentage options", () => {
