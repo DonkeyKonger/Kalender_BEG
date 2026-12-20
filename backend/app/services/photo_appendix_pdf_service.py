@@ -18,6 +18,7 @@ from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen.canvas import Canvas
 
+from app.services.pdf_text import wrap_pdf_text
 from app.services.photo_limits import MAX_PHOTO_DIMENSION, PHOTO_JPEG_QUALITY
 
 
@@ -232,9 +233,9 @@ def format_photo_appendix_site_address(site: object) -> str | None:
 
 def _prepare_photo(photo: PhotoAppendixPhoto) -> PreparedPhoto:
     caption = normalize_photo_caption(photo.caption)
-    caption_lines = tuple(_wrap_text(caption or "", CONTENT_WIDTH - 20, "Helvetica-Bold", 9.5))
+    caption_lines = tuple(wrap_pdf_text(caption or "", CONTENT_WIDTH - 20, "Helvetica-Bold", 9.5))
     filename_lines = tuple(
-        _wrap_text(photo.filename.strip() or "Unbenanntes Foto", 250, "Helvetica", 7.2)
+        wrap_pdf_text(photo.filename.strip() or "Unbenanntes Foto", 250, "Helvetica", 7.2)
     )
     value_line_count = max(
         len(filename_lines),
@@ -436,7 +437,7 @@ def _prepare_information_block(context: PhotoAppendixContext) -> InformationBloc
             font = "Helvetica-Bold" if bold else "Helvetica"
             lines.extend(
                 InformationBlockLine(text=line, bold=bold)
-                for line in _wrap_text(value, text_width, font, 7.4)
+                for line in wrap_pdf_text(value, text_width, font, 7.4)
             )
         columns.append(InformationBlockColumn(label=label, lines=tuple(lines)))
 
@@ -633,37 +634,3 @@ def _fit_text(text: str, max_width: float, font: str, size: float) -> str:
     while value and stringWidth(value + suffix, font, size) > max_width:
         value = value[:-1]
     return value.rstrip() + suffix if value else suffix
-
-
-def _wrap_text(text: str, max_width: float, font: str, size: float) -> list[str]:
-    lines: list[str] = []
-    for paragraph in (text or "").splitlines() or [""]:
-        words = paragraph.split()
-        if not words:
-            continue
-        current = words[0]
-        for word in words[1:]:
-            candidate = f"{current} {word}"
-            if stringWidth(candidate, font, size) <= max_width:
-                current = candidate
-                continue
-            lines.extend(_split_oversized_word(current, max_width, font, size))
-            current = word
-        lines.extend(_split_oversized_word(current, max_width, font, size))
-    return lines
-
-
-def _split_oversized_word(word: str, max_width: float, font: str, size: float) -> list[str]:
-    if stringWidth(word, font, size) <= max_width:
-        return [word]
-    chunks: list[str] = []
-    current = ""
-    for character in word:
-        if current and stringWidth(current + character, font, size) > max_width:
-            chunks.append(current)
-            current = character
-        else:
-            current += character
-    if current:
-        chunks.append(current)
-    return chunks

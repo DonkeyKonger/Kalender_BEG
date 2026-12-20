@@ -4,8 +4,10 @@ from dataclasses import dataclass
 from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
+from functools import cached_property
 from io import BytesIO
 import logging
+from math import ceil, floor
 from pathlib import Path
 import re
 import struct
@@ -15,6 +17,7 @@ import zlib
 
 from fastapi import HTTPException, status
 from pypdf import PdfReader, PdfWriter
+from reportlab.pdfbase.pdfmetrics import stringWidth
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
@@ -33,6 +36,7 @@ from app.services.document_pdf_cache import DocumentPdfCache, build_pdf_version_
 from app.services.customer_pdf_form import measurement_customer_form
 from app.services.measurement_service import MEASUREMENT_PHOTO_FOLDER_KEY, _current_measurement_entries
 from app.services.measurement_content import measurement_item_content
+from app.services.pdf_text import wrap_pdf_text
 from app.services.photo_appendix_pdf_service import (
     PhotoAppendixContext,
     PhotoAppendixPdfService,
@@ -101,10 +105,12 @@ MAX_MEASUREMENT_ROWS_PER_LOGICAL_BLOCK = len(MATRIX_AREA_ROW_LINES) - 1
 MATRIX_AREA_ROW_COUNT = MAX_MEASUREMENT_ROWS_PER_LOGICAL_BLOCK
 MATRIX_AREA_LABEL_X = 96.3
 MATRIX_AREA_LABEL_WIDTH = MATRIX_X - MATRIX_AREA_LABEL_X
+MATRIX_AREA_LABEL_SIZE = 7.3
+MATRIX_AREA_WRAP_SIZE = 5.5
 MATRIX_SECTION_LABEL_RIGHT = 96.3
 LOGO_RESOURCE_NAME = "ImLogo"
 LOGO_PATH = Path(__file__).resolve().parents[1] / "assets" / "beg_logo_icon.png"
-MEASUREMENT_PDF_CACHE_VERSION = "measurement-pdf-v12-sheet-total-label"
+MEASUREMENT_PDF_CACHE_VERSION = "measurement-pdf-v13-area-label-layout"
 OFFICE_PDF_CONTENT_Y_OFFSET = 32
 LOGGER = logging.getLogger(__name__)
 
@@ -124,11 +130,47 @@ class MatrixPosition:
 
 
 @dataclass(frozen=True)
+class MatrixAreaLabel:
+    lines: list[str]
+    size: float
+
+    @property
+    def line_height(self) -> float:
+        return self.size * 1.1
+
+    @property
+    def row_span(self) -> int:
+        # Leave space for the rules and the small variations in the template grid.
+        return ceil((len(self.lines) * self.line_height + 1.6) / MATRIX_AREA_ROW_HEIGHT)
+
+
+@dataclass(frozen=True)
 class MatrixArea:
     key: str
     label: str
     is_added: bool = False
     is_removed: bool = False
+
+    @cached_property
+    def label_layout(self) -> MatrixAreaLabel:
+        # Measure the same WinAnsi Helvetica glyphs that SimplePdf writes as F1.
+        text = " ".join(self.label.split()).encode("cp1252", errors="replace").decode("cp1252")
+        width = MATRIX_AREA_LABEL_WIDTH - 4
+        unit_width = stringWidth(text, "Helvetica", 1)
+        if unit_width * MATRIX_AREA_LABEL_SIZE <= width:
+            return MatrixAreaLabel([text], MATRIX_AREA_LABEL_SIZE)
+        size = floor(width / unit_width * 10) / 10
+        if size >= MATRIX_AREA_WRAP_SIZE:
+            return MatrixAreaLabel([text], size)
+
+        # Two lines fit a normal row. Only shrink further if a single location
+        # would exceed the entire sheet, so its quantity is never split or repeated.
+        size = MATRIX_AREA_WRAP_SIZE
+        while True:
+            layout = MatrixAreaLabel(wrap_pdf_text(text, width, "Helvetica", size), size)
+            if layout.row_span <= MATRIX_AREA_ROW_COUNT:
+                return layout
+            size -= 0.25
 
 
 @dataclass(frozen=True)
@@ -957,7 +999,15 @@ def _draw_measurement_matrix(
     cells: dict[tuple[str, int], MatrixCellValue],
     totals_by_position: dict[int, Decimal],
 ) -> None:
-    _draw_matrix_grid(commands)
+    # Merge template rows for long labels across the entire matrix, including
+    # the quantities. Keep all unused rows and the total line in their places.
+    row_lines = [MATRIX_AREA_ROW_LINES[0]]
+    used_rows = 0
+    for area in areas:
+        used_rows += area.label_layout.row_span
+        row_lines.append(MATRIX_AREA_ROW_LINES[used_rows])
+    row_lines.extend(MATRIX_AREA_ROW_LINES[used_rows + 1:])
+    _draw_matrix_grid(commands, row_lines)
     _text(
         commands,
         TABLE_LEFT + 4,
@@ -1033,13 +1083,11 @@ def _draw_measurement_matrix(
         if position.is_removed:
             _strike_line(commands, x + 2, MATRIX_UNIT_BOTTOM + 5, column_right - 2, MATRIX_UNIT_BOTTOM + 5)
 
-        for area_index, area in enumerate(areas[:MATRIX_AREA_ROW_COUNT]):
+        for area_index, area in enumerate(areas):
             cell = cells.get((area.key, position.item_id))
             if cell is None:
                 continue
-            row_top = MATRIX_AREA_ROW_LINES[area_index]
-            row_bottom = MATRIX_AREA_ROW_LINES[area_index + 1]
-            y = _baseline_between(row_top, row_bottom, 6.2)
+            y = _baseline_between(row_lines[area_index], row_lines[area_index + 1], 6.2)
             _draw_quantity_cell(commands, x, column_right, y, cell)
         total = totals_by_position.get(position.item_id)
         if total is not None:
@@ -1054,21 +1102,22 @@ def _draw_measurement_matrix(
                 color=_correction_color() if position.is_added else None,
             )
 
-    for area_index, area in enumerate(areas[:MATRIX_AREA_ROW_COUNT]):
-        row_top = MATRIX_AREA_ROW_LINES[area_index]
-        row_bottom = MATRIX_AREA_ROW_LINES[area_index + 1]
-        y = _baseline_between(row_top, row_bottom, 7.3)
-        _text_fitted(
-            commands,
-            MATRIX_AREA_LABEL_X + 2,
-            y,
-            area.label,
-            7.3,
-            max_width=MATRIX_AREA_LABEL_WIDTH - 4,
-            color=_correction_color() if area.is_added or area.is_removed else None,
-        )
-        if area.is_removed:
-            _strike_line(commands, MATRIX_AREA_LABEL_X + 2, y + 2, MATRIX_X - 3, y + 2)
+    for index, area in enumerate(areas):
+        layout = area.label_layout
+        top, bottom = row_lines[index], row_lines[index + 1]
+        if len(layout.lines) == 1:
+            y = _baseline_between(top, bottom, layout.size)
+        else:
+            # Center the block with room for both uppercase accents and descenders.
+            first_center = (top + bottom + (len(layout.lines) - 1) * layout.line_height) / 2
+            y = first_center - 0.35 * layout.size
+        color = _correction_color() if area.is_added or area.is_removed else None
+        for line in layout.lines:
+            _text(commands, MATRIX_AREA_LABEL_X + 2, y, line, layout.size, color=color)
+            if area.is_removed:
+                strike_y = y + layout.size * 0.28
+                _strike_line(commands, MATRIX_AREA_LABEL_X + 2, strike_y, MATRIX_X - 3, strike_y)
+            y -= layout.line_height
 
 
 def _signature_block(
@@ -1190,10 +1239,10 @@ def _wrapped(value: str, width: int) -> list[str]:
     return wrap(text, width=width, break_long_words=False) or [""]
 
 
-def _draw_matrix_grid(commands: list[bytes]) -> None:
+def _draw_matrix_grid(commands: list[bytes], row_lines: list[float]) -> None:
     for y in (MATRIX_POSITION_BOTTOM, MATRIX_DESCRIPTION_BOTTOM, MATRIX_UNIT_BOTTOM, MATRIX_TOTAL_TOP):
         _line(commands, TABLE_LEFT, y, TABLE_RIGHT, y, 1.0)
-    for y in MATRIX_AREA_ROW_LINES[1:-1]:
+    for y in row_lines[1:-1]:
         _line(commands, MATRIX_SECTION_LABEL_RIGHT, y, TABLE_RIGHT, y, 0.75)
 
     for x in MATRIX_COLUMN_BOUNDARIES[1:-1]:
@@ -1357,7 +1406,15 @@ def _build_logical_measurement_blocks(
     cells: dict[tuple[str, int], MatrixCellValue],
     include_zero_positions: bool = False,
 ) -> list[LogicalMeasurementBlock]:
-    area_blocks = _chunk(areas, MAX_MEASUREMENT_ROWS_PER_LOGICAL_BLOCK) or [[]]
+    area_blocks: list[list[MatrixArea]] = [[]]
+    used_rows = 0
+    for area in areas:
+        span = area.label_layout.row_span
+        if used_rows + span > MAX_MEASUREMENT_ROWS_PER_LOGICAL_BLOCK:
+            area_blocks.append([])
+            used_rows = 0
+        area_blocks[-1].append(area)
+        used_rows += span
     cells_by_area: dict[str, list[tuple[int, MatrixCellValue]]] = {}
     for (area_key, item_id), cell in cells.items():
         cells_by_area.setdefault(area_key, []).append((item_id, cell))
