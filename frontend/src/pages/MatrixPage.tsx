@@ -780,7 +780,8 @@ export function MatrixPage() {
       return;
     }
 
-    const desiredScrollLeft = matrixScrollOffsetForDate(matrix.days, currentWeekResetRequest.weekStart, isCompactView);
+    const desiredScrollLeft = matrixScrollableDetailsWidth(matrixScrollRef.current)
+      + matrixScrollOffsetForDate(matrix.days, currentWeekResetRequest.weekStart, isCompactView);
     const expectedTableWidth = matrixNumericTableWidth(matrix.days, isCompactView);
     let attempt = 0;
     const applyScroll = () => {
@@ -862,12 +863,16 @@ export function MatrixPage() {
     if (interactionWeekSnapKeyRef.current === snapKey) {
       return;
     }
-    const leftVisibleDate = matrixDateAtScrollOffset(matrix.days, scrollElement.scrollLeft, isCompactView);
+    const detailsWidth = matrixScrollableDetailsWidth(scrollElement);
+    if (scrollElement.scrollLeft < detailsWidth) {
+      return;
+    }
+    const leftVisibleDate = matrixDateAtScrollOffset(matrix.days, scrollElement.scrollLeft - detailsWidth, isCompactView);
     if (!leftVisibleDate) {
       return;
     }
     const weekStartDate = matrixWeekStartDate(leftVisibleDate);
-    const targetScrollLeft = matrixScrollOffsetForDate(matrix.days, weekStartDate, isCompactView);
+    const targetScrollLeft = detailsWidth + matrixScrollOffsetForDate(matrix.days, weekStartDate, isCompactView);
     interactionWeekSnapKeyRef.current = snapKey;
     if (Math.abs(scrollElement.scrollLeft - targetScrollLeft) < 2) {
       return;
@@ -3696,6 +3701,22 @@ function MatrixTable(props: MatrixTableProps) {
   }, [props.isCompactView]);
 
   const tableWidth = matrixTableWidth(props.matrix.days, props.isCompactView);
+  useLayoutEffect(() => {
+    const scroll = props.matrixScrollRef.current;
+    if (!scroll || props.isCompactView || typeof ResizeObserver === "undefined") return;
+    // Keep the first visible day in place when a column stops or starts being pinned.
+    let detailsWidth = matrixScrollableDetailsWidth(scroll);
+    const observer = new ResizeObserver(() => {
+      const nextWidth = matrixScrollableDetailsWidth(scroll);
+      if (nextWidth !== detailsWidth && scroll.scrollLeft > detailsWidth) {
+        scroll.scrollLeft += nextWidth - detailsWidth;
+      }
+      detailsWidth = nextWidth;
+    });
+    observer.observe(scroll);
+    return () => observer.disconnect();
+  }, [props.isCompactView, props.matrixScrollRef]);
+
   const holidayMap = useMemo(() => matrixHolidayMap(props.matrix.days), [props.matrix.days]);
   const weekGroups = useMemo(
     () => matrixWeekGroups(props.matrix.days, props.isCompactView),
@@ -3772,14 +3793,7 @@ function MatrixTable(props: MatrixTableProps) {
                   key={day.date}
                   title={holiday?.name}
                 >
-                  {props.isCompactView ? (
-                    <strong>{formatDayHeader(day.date)} {formatDayNumber(day.date)}</strong>
-                  ) : (
-                    <>
-                      <span>{formatDayHeader(day.date)}</span>
-                      <strong>{formatDayNumber(day.date)}</strong>
-                    </>
-                  )}
+                  <strong>{formatDayHeader(day.date)} {formatDayNumber(day.date)}</strong>
                 </th>
               );
             })}
@@ -4172,25 +4186,19 @@ function MatrixTableRow({ row, ...props }: MatrixTableRowProps) {
   const hasSiteAddress = matrixSiteHasAddress(row.site);
 
   return (
-    <tr data-matrix-row-site-id={row.site.id}>
-      <td className="sticky-col site-number-col matrix-site-number-cell">
-        <div className="matrix-site-number-content">
-          <span className="matrix-site-number-stack">
-            <strong>{row.site.site_number || "-"}</strong>
-            <span aria-hidden="true" className="matrix-site-number-spacer" />
-          </span>
-        </div>
+    <tr className="matrix-site-row" data-matrix-row-site-id={row.site.id}>
+      <td className="sticky-col site-number-col matrix-site-number-cell" title={row.site.site_number ?? undefined}>
+        {row.site.site_number || "-"}
       </td>
       <th className="sticky-col site-col row-heading" scope="row">
         <div className="row-heading-content">
-          {props.isCompactView ? (
-            <span
-              className="site-color"
-              style={{ backgroundColor: getSiteColorDisplayValue(row.site.color) }}
-            />
-          ) : null}
+          <span
+            aria-hidden="true"
+            className="site-color"
+            style={{ backgroundColor: getSiteColorDisplayValue(row.site.color) }}
+          />
           <Link className="matrix-site-link" to={`/sites/${row.site.id}`} state={{ returnTo: "matrix" }}>
-            <strong>{row.site.name}</strong>
+            <strong title={row.site.name}>{row.site.name}</strong>
             {!hasSiteAddress && (
               <small className="matrix-site-number">
                 <span className="matrix-site-missing-address">Keine Adresse hinterlegt</span>
@@ -4800,6 +4808,13 @@ function matrixWeekGroups(days: MatrixResponse["days"], isCompactView: boolean):
 
 function matrixWeekCellStyle(width: number): CSSProperties {
   return { width: `${width}px`, minWidth: `${width}px`, maxWidth: `${width}px` };
+}
+
+function matrixScrollableDetailsWidth(container: HTMLDivElement): number {
+  const styles = window.getComputedStyle(container);
+  const total = Number.parseFloat(styles.getPropertyValue("--fixed-columns-width"));
+  const pinned = Number.parseFloat(styles.getPropertyValue("--pinned-columns-width"));
+  return Number.isFinite(total - pinned) ? Math.max(0, total - pinned) : 0;
 }
 
 function matrixScrollOffsetForDate(days: MatrixResponse["days"], targetDate: string, isCompactView: boolean): number {

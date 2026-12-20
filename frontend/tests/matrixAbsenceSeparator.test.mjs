@@ -17,8 +17,9 @@ test('only the empty heading below absences uses the fixed separator height', ()
   assert.match(css, /\.matrix-page \.matrix-table \.matrix-group-row.is-absence-spacer,/);
 });
 
-test('the existing sticky gap and named/current-planning group behavior stay unchanged', () => {
-  assert.match(css, /--matrix-absence-separator-height: 28px;/);
+test('the sticky gap follows the view while named groups and current planning keep their behavior', () => {
+  assert.match(css, /\.matrix-page \{[^}]*--matrix-absence-separator-height: 12px;/);
+  assert.match(css, /\.matrix-page\.is-compact \{[^}]*--matrix-absence-separator-height: 28px;/);
   assert.match(css, /\.matrix-absence-row td::after \{[^}]*height: var\(--matrix-absence-separator-height\);/);
   assert.match(css, /\.matrix-group-row th \{[^}]*height: 32px;/);
   assert.match(css, /\.matrix-page.is-current-planning \.matrix-group-row \{\s*display: none;/);
