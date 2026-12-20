@@ -28,6 +28,42 @@
 .mobile-folder-project-back > svg { flex-shrink: 0; color: #425f7c; }
 .mobile-folder-project-back > span { min-width: 0; overflow-wrap: anywhere; }
 
+.mobile-folder-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+
+.mobile-folder-actions .mobile-folder-add-kilo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 5px;
+  min-height: 44px;
+  border: 0;
+  border-radius: 6px;
+  background: #204873;
+  color: #fff;
+  padding: 8px 12px;
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 700;
+}
+
+.mobile-folder-add-kilo:disabled { opacity: 0.55; }
+.mobile-folder-kilo-success { overflow-wrap: anywhere; color: #12643d; font-size: 0.875rem; }
+
+@media (max-width: 359px) {
+  .mobile-folder-actions .mobile-folder-add-kilo { padding-inline: 8px; }
+  .app-shell.is-mobile-workspace .mobile-page .mobile-folder-actions:has(.mobile-folder-add-kilo) .mobile-back-button {
+    gap: 4px;
+    padding-inline: 0;
+    font-size: 1rem;
+  }
+}
+
 .app-shell.is-mobile-workspace .mobile-folder-overview {
   gap: 10px;
   min-width: 0;

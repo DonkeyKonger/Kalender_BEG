@@ -11,13 +11,15 @@ const panel=source.slice(source.indexOf('function MobileProjectFoldersPanel('),s
 const header=source.slice(source.indexOf('function MobileProjectFoldersHeader('),source.indexOf('function MobileExtraWorkTab('));
 const openFolderHandler=source.slice(source.indexOf('  async function handleOpenFolderItem('),source.indexOf('  async function handleOpenDocument('));
 const compiled=await build({stdin:{contents:`import React from 'react';import {renderToStaticMarkup} from 'react-dom/server';
-  import {ArrowLeft,FolderOpen,ChevronRight} from 'lucide-react';
-  export function tree(folders,counts){
-    let index=0;const updates=[];const useState=value=>{const i=index++;return [i===0?folders:i===4?false:value,next=>updates.push([i,next])];};
-    const useAuth=()=>({user:{role:'worker'}});const useRef=()=>({current:null});const useCallback=fn=>fn;const useEffect=()=>{};
+  import {ArrowLeft,FolderOpen,ChevronRight,Plus} from 'lucide-react';
+  const KiloPositionDialog=()=>null;
+  export function tree(folders,counts,overrides={}){
+    const state={0:folders,4:false,...overrides};
+    let index=0;const updates=[];const useState=value=>{const i=index++;return [i in state?state[i]:value,next=>updates.push([i,next])];};
+    const useAuth=()=>({user:{role:'monteur'}});const useRef=()=>({current:null});const useCallback=fn=>fn;const useEffect=()=>{};
     const useProjectFolderFileCounts=()=>counts;
     ${panel}
-    return {node:MobileProjectFoldersPanel({assignment:{site:{id:42}}}),updates};
+    return {node:MobileProjectFoldersPanel({assignment:{id:27,site:{id:42,name:'Musterbau'}}}),updates};
   }
   ${header}
   export const render=(folders,counts)=>renderToStaticMarkup(tree(folders,counts).node);
@@ -90,11 +92,34 @@ test('mobile opens every version-2 standard child through its owning root',async
   ];
   for(const [folderKey,itemId,name] of children){
     const h=navigationModule.exports.navigationHarness(folderKey,async()=>({items:[]}));
-    await h.open({id:itemId,name,is_folder:true});
+    await h.open({id:itemId,name,is_folder:true,standard_folder_key:itemId});
     assert.deepEqual(h.state.calls,[[42,folderKey,itemId]]);
     assert.deepEqual(h.state.stack.map(level=>[level.itemId,level.name]),[[itemId,name]]);
+    assert.equal(h.state.stack[0].standardFolderKey,itemId);
     assert.deepEqual(h.state.loading,[true,false]);
   }
+});
+
+test('mobile kilo entry only appears in the direct standard child and inserts the saved PDF in that folder',()=>{
+  const root=v2Folders.find(folder=>folder.folder_key==='aufmass');
+  const level={itemId:'graph-id',name:'2. Kilopositionen',standardFolderKey:'kilopositionen',documents:{items:[]}};
+  const entry=node=>collect(node).find(n=>n.props?.['aria-label']==='Kilopositionen erfassen');
+  for(const [folder,stack] of [[root,[]],[root,[{...level,standardFolderKey:null}]],[root,[level,level]],[v2Folders[0],[level]]]){
+    assert.equal(entry(module.exports.tree([],{}, {1:folder,3:stack}).node),undefined);
+  }
+  const state={1:root,3:[level]};
+  const folder=module.exports.tree([],{},state);
+  entry(folder.node).props.onClick();
+  const open=module.exports.tree([],{}, {...state,...Object.fromEntries(folder.updates)});
+  const dialog=collect(open.node).find(n=>n.props?.folderItemId==='graph-id');
+  assert.equal(dialog.props.assignmentId,27);
+  assert.equal(dialog.props.projectLabel,'Musterbau');
+  assert.equal(dialog.props.siteId,undefined);
+  const pdf={id:'saved',name:'Kilopositionen_1.pdf'};
+  dialog.props.onCompleted(pdf);
+  const update=open.updates.find(([index])=>index===3)[1];
+  assert.deepEqual(update([level])[0].documents.items,[pdf]);
+  assert.deepEqual(update([]),[]);
 });
 
 test('folder design uses the site-name back link and compact rows with exact file counts',()=>{

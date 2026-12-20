@@ -21,7 +21,7 @@ import { buildToolMaterialSearchParams, type ToolMaterialListParams } from "./to
 import { fetchWithAuthRefresh } from "./authenticatedFetch";
 import type { WarehouseBooking, WarehouseDirection, WarehouseHistoryDetail, WarehouseHistoryEntry, WarehouseHistoryPage, WarehousePerson, WarehouseReceipt, WarehouseToolPage } from "../types/warehouse";
 import type { MaterialOrderDraft, MaterialOrderForm, MaterialOrderSavePayload } from "./materialOrders";
-import type { KiloPositionCatalog, KiloPositionCreatePayload, KiloPositionCreatedDocument } from "./kiloPositions";
+import type { KiloPositionCatalog, KiloPositionCreatePayload, KiloPositionTarget } from "./kiloPositions";
 import { parseContentDispositionFilename, type NamedBlob } from "./namedBlob";
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000/api";
@@ -510,6 +510,12 @@ async function refreshAccessToken(): Promise<string | null> {
       refreshAccessTokenPromise = null;
     });
   return refreshAccessTokenPromise;
+}
+
+function kiloPositionPath(target: KiloPositionTarget): string {
+  return target.assignmentId !== undefined
+    ? `/me/assignments/${encodeURIComponent(String(target.assignmentId))}/kilo-positions`
+    : `/sites/${encodeURIComponent(String(target.siteId))}/kilo-positions`;
 }
 
 export const api = {
@@ -1304,22 +1310,22 @@ export const api = {
   },
 
   async kiloPositionCatalog(
-    siteId: number,
+    target: KiloPositionTarget,
     options: { signal?: AbortSignal; refresh?: boolean } = {},
   ): Promise<KiloPositionCatalog> {
     const refresh = options.refresh ? "?refresh=true" : "";
     return request<KiloPositionCatalog>(
-      `/sites/${encodeURIComponent(String(siteId))}/kilo-positions/catalog${refresh}`,
+      `${kiloPositionPath(target)}/catalog${refresh}`,
       { signal: options.signal },
     );
   },
 
   async createKiloPosition(
-    siteId: number,
+    target: KiloPositionTarget,
     payload: KiloPositionCreatePayload,
-  ): Promise<KiloPositionCreatedDocument> {
-    return request<KiloPositionCreatedDocument>(
-      `/sites/${encodeURIComponent(String(siteId))}/kilo-positions`,
+  ): Promise<ProjectFolderDocumentItem> {
+    return request<ProjectFolderDocumentItem>(
+      kiloPositionPath(target),
       { method: "POST", body: JSON.stringify(payload) },
     );
   },

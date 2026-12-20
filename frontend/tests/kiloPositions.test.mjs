@@ -34,7 +34,6 @@ const sitePageSource = await readFile(new URL("../src/pages/SiteDetailPage.tsx",
 const dialogSource = await readFile(new URL("../src/components/KiloPositionDialog.tsx", import.meta.url), "utf8");
 const dialogStyles = await readFile(new URL("../src/components/KiloPositionDialog.css", import.meta.url), "utf8");
 const apiSource = await readFile(new URL("../src/lib/api.ts", import.meta.url), "utf8");
-const mobilePageSource = await readFile(new URL("../src/pages/MobileAssignmentDetailPage.tsx", import.meta.url), "utf8");
 
 function catalog(rows) {
   return {
@@ -138,14 +137,16 @@ test("desktop entry is limited to the semantic v2 standard child and refreshes t
   assert.match(sitePageSource, /<span>Kilopositionen erfassen<\/span>/);
   assert.match(sitePageSource, /projectLabel=\{site\.name\}/);
   assert.match(sitePageSource, /refreshKiloPositionListing\(currentLevel\.itemId\)/);
-  assert.doesNotMatch(mobilePageSource, /KiloPositionDialog|Kilopositionen erfassen/);
 });
 
 test("dialog loads the price-free catalog once, supports keyboard search and refreshes only on conflict", () => {
-  assert.match(apiSource, /kilo-positions\/catalog\$\{refresh\}/);
+  assert.match(apiSource, /kiloPositionPath\(target\)\}\/catalog\$\{refresh\}/);
+  assert.match(apiSource, /\/me\/assignments\/.*target\.assignmentId.*\/kilo-positions/);
+  assert.match(apiSource, /\/sites\/.*target\.siteId.*\/kilo-positions/);
   assert.match(apiSource, /const refresh = options\.refresh \? "\?refresh=true" : ""/);
-  assert.match(dialogSource, /api\.kiloPositionCatalog\(siteId, \{ signal: controller\.signal \}\)/);
-  assert.match(dialogSource, /api\.kiloPositionCatalog\(siteId, \{ refresh: true \}\)/);
+  assert.match(dialogSource, /api\.kiloPositionCatalog\(target, \{ signal: controller\.signal \}\)/);
+  assert.match(dialogSource, /api\.kiloPositionCatalog\(target, \{ refresh: true \}\)/);
+  assert.match(dialogSource, /api\.createKiloPosition\(target,/);
   assert.match(dialogSource, /event\.key === "ArrowDown" \|\| event\.key === "ArrowUp"/);
   assert.match(dialogSource, /event\.key === "Enter"/);
   assert.match(

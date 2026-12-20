@@ -41,6 +41,15 @@ class MobileAssignmentService:
     def __init__(self, db: Session) -> None:
         self.db = db
 
+    def get_own_assignment_site_id(self, assignment_id: int, current_user: User) -> int:
+        person_id = self._require_person_id(current_user)
+        site_id = self.db.scalar(select(Assignment.site_id).where(
+            Assignment.id == assignment_id, Assignment.person_id == person_id,
+        ))
+        if site_id is None:
+            raise HTTPException(404, "Einsatz nicht gefunden.")
+        return site_id
+
     def project_notes(self, assignment_id: int, current_user: User) -> MobileProjectNotes:
         person_id = self._require_person_id(current_user)
         assignment = self.db.scalar(select(Assignment).where(

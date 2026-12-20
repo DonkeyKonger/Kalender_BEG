@@ -1,3 +1,4 @@
+from datetime import date
 from io import BytesIO
 from types import SimpleNamespace
 
@@ -15,7 +16,9 @@ from app.api.price_catalog import price_service
 from app.api.routes import kilo_positions, sites
 from app.core.database import get_db
 from app.models import Base
+from app.models.assignment import Assignment
 from app.models.enums import UserRole
+from app.models.person import Person
 from app.models.site import Site
 from app.models.user import User
 from app.services.kilo_catalog import build_kilo_catalog
@@ -163,3 +166,72 @@ def test_only_standard_folders_enable_creation(setup, version, folder_key):
         assert setup.client.get(setup.url + "/catalog").status_code == 404
         assert setup.client.post(setup.url, json=setup.payload).status_code == 404
         assert not setup.graph.writes
+
+
+@pytest.fixture
+def mobile(setup):
+    worker = Person(first_name="Max", last_name="Monteur", display_name="Max Monteur", short_code="MM")
+    setup.user.role = UserRole.MONTEUR
+    setup.user.person = worker
+    assignment = Assignment(
+        site=setup.site, person=worker, start_date=date(2026, 12, 14), end_date=date(2026, 12, 15),
+    )
+    setup.db.add(assignment)
+    setup.db.commit()
+    setup.mobile_url = f"/me/assignments/{assignment.id}/kilo-positions"
+    return setup
+
+
+def test_mobile_catalog_and_pdf_use_the_same_canonical_articles_and_folder(mobile):
+    assert mobile.client.get(mobile.url + "/catalog").status_code == 403
+    assert mobile.client.post(mobile.url, json=mobile.payload).status_code == 403
+    catalog = mobile.client.get(mobile.mobile_url + "/catalog").json()
+    assert catalog == mobile.catalog
+    assert set(catalog["rows"][0]) == {
+        "article_number", "description", "unit", "weight_kg", "weight_basis", "search_text",
+    }
+    response = mobile.client.post(mobile.mobile_url, json=mobile.payload)
+    assert response.status_code == 201, response.text
+    assert response.json()["name"] == "261214_Kilopositionen_A_1.pdf"
+    (path, data, mime), = mobile.graph.writes
+    assert path.startswith("/drives/drive/items/kilo:/")
+    assert mime == "application/pdf"
+    text = " ".join(PdfReader(BytesIO(data)).pages[0].extract_text().split())
+    assert "2 111 RKSM 620 10 m 13,21" in text
+    assert "23 222 Klemme 10 paar -" in text
+
+
+@pytest.mark.parametrize("reason, status", [
+    ("different_worker", 404), ("no_person", 403), ("hidden", 403),
+    ("legacy", 404), ("office", 403), ("password_change", 403),
+])
+def test_mobile_catalog_and_save_require_own_assignment_and_visible_standard_folder(mobile, reason, status):
+    if reason == "different_worker":
+        mobile.user.person = Person(first_name="Joe", last_name="Test", display_name="Joe Test", short_code="JT")
+    elif reason == "no_person":
+        mobile.user.person = None
+    elif reason == "hidden":
+        root = ProjectFolderService(mobile.db).get_project_folder_for_site_by_key(mobile.site.id, "aufmass", mobile.user)
+        root.monteur_visibility_override = False
+    elif reason == "legacy":
+        mobile.site.project_folder_structure_version = 1
+    elif reason == "office":
+        mobile.user.role = UserRole.OFFICE
+    elif reason == "password_change":
+        mobile.user.must_change_password = True
+    mobile.db.commit()
+    assert mobile.client.get(mobile.mobile_url + "/catalog").status_code == status
+    assert mobile.client.post(mobile.mobile_url, json=mobile.payload).status_code == status
+    assert not mobile.catalog_checks
+    assert not mobile.graph.writes
+
+
+@pytest.mark.parametrize("change,status", [
+    ({"revision": "stale"}, 409), ({"site_id": 99}, 422),
+    ({"rows": [{"position": 1, "article_number": "111", "quantity": "10", "weight": 99}]}, 422),
+    *[({"folder_item_id": key}, 404) for key in ["foreign", "nested", "wrong-name", "file"]],
+])
+def test_invalid_mobile_submissions_never_upload(mobile, change, status):
+    result = mobile.client.post(mobile.mobile_url, json={**mobile.payload, **change})
+    assert result.status_code == status, result.text
+    assert not mobile.graph.writes

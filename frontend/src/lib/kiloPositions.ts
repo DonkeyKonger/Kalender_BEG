@@ -37,10 +37,9 @@ export type KiloPositionCreatePayload = {
   rows: KiloPositionPayloadRow[];
 };
 
-export type KiloPositionCreatedDocument = {
-  name: string;
-  [key: string]: unknown;
-};
+export type KiloPositionTarget =
+  | { siteId: number; assignmentId?: never }
+  | { assignmentId: number; siteId?: never };
 
 export type ExactWeight = {
   numerator: bigint;
@@ -63,12 +62,12 @@ export type KiloPositionSubmissionResult =
   | { ok: true; rows: KiloPositionPayloadRow[] }
   | { ok: false; error: string; rowIndex?: number };
 
+export function createEmptyKiloPositionRow(): KiloPositionDraftRow {
+  return { articleNumber: "", description: "", quantity: "" };
+}
+
 export function createEmptyKiloPositionRows(): KiloPositionDraftRow[] {
-  return Array.from({ length: KILO_POSITION_ROW_COUNT }, () => ({
-    articleNumber: "",
-    description: "",
-    quantity: "",
-  }));
+  return Array.from({ length: KILO_POSITION_ROW_COUNT }, createEmptyKiloPositionRow);
 }
 
 export function prepareKiloPositionCatalog(catalog: KiloPositionCatalog): PreparedKiloPositionCatalog {

@@ -44,6 +44,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 
 import { useAuth } from "../auth/AuthContext";
+import { KiloPositionDialog } from "../components/KiloPositionDialog";
 import { MobileBackButton } from "../components/MobileBackButton";
 import { MobilePhotoCaptionViewer } from "../components/MobilePhotoCaptionViewer";
 import { SiteStatusBadge } from "../components/StatusBadge";
@@ -197,6 +198,8 @@ type LocationState = {
 type MobileFolderNavigationLevel = {
   itemId: string;
   name: string;
+  standardFolderKey: string | null;
+  savedKiloPdf?: string;
   documents: ProjectFolderDocumentList;
 };
 
@@ -3789,6 +3792,7 @@ function MobileProjectFoldersPanel({ assignment }: { assignment: MobileAssignmen
   const [isLoadingFolders, setIsLoadingFolders] = useState(true);
   const [isLoadingDocuments, setIsLoadingDocuments] = useState(false);
   const [isLoadingNestedFolder, setIsLoadingNestedFolder] = useState(false);
+  const [kiloPositionOpen, setKiloPositionOpen] = useState(false);
   const [openingItemId, setOpeningItemId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [documentsError, setDocumentsError] = useState<string | null>(null);
@@ -3896,7 +3900,7 @@ function MobileProjectFoldersPanel({ assignment }: { assignment: MobileAssignmen
       );
       setFolderStack((currentStack) => [
         ...currentStack,
-        { itemId: item.id, name: item.name, documents: childDocuments },
+        { itemId: item.id, name: item.name, standardFolderKey: item.standard_folder_key ?? null, documents: childDocuments },
       ]);
     } catch (requestError) {
       setFolderNavigationError(readApiError(requestError, "Unterordner konnte nicht geladen werden."));
@@ -4041,14 +4045,49 @@ function MobileProjectFoldersPanel({ assignment }: { assignment: MobileAssignmen
     selectedFolder ? `${selectedFolder.sort_order}. ${selectedFolder.name}` : ""
   );
   const currentLoading = isInSubfolder ? isLoadingNestedFolder : isLoadingDocuments;
+  const kiloFolder = selectedFolder?.folder_key === "aufmass" && folderStack.length === 1
+    && currentLevel?.standardFolderKey === "kilopositionen" ? currentLevel : null;
 
   if (selectedFolder) {
     return (
       <div className="mobile-detail-panel mobile-folder-panel">
-        <button className="icon-button secondary mobile-back-button" type="button" onClick={handleBackFromFolderDetail}>
-          <ArrowLeft aria-hidden="true" size={25} />
-          <span>{isInSubfolder ? "Zurück" : "Ordner"}</span>
-        </button>
+        <div className="mobile-folder-actions">
+          <button className="icon-button secondary mobile-back-button" type="button" onClick={handleBackFromFolderDetail}>
+            <ArrowLeft aria-hidden="true" size={25} />
+            <span>{isInSubfolder ? "Zurück" : "Ordner"}</span>
+          </button>
+          {kiloFolder ? (
+            <button
+              type="button"
+              className="mobile-folder-add-kilo"
+              aria-label="Kilopositionen erfassen"
+              disabled={currentLoading}
+              onClick={() => { clearDocumentPreview(); setOpenError(null); setKiloPositionOpen(true); }}
+            >
+              <Plus aria-hidden="true" size={18} />
+              Kilopositionen
+            </button>
+          ) : null}
+        </div>
+        {kiloFolder && kiloPositionOpen ? (
+          <KiloPositionDialog
+            assignmentId={assignment.id}
+            projectLabel={assignment.site.name}
+            folderItemId={kiloFolder.itemId}
+            onClose={() => setKiloPositionOpen(false)}
+            onCompleted={(pdf) => {
+              setKiloPositionOpen(false);
+              setFolderStack((stack) => stack.map((level) => level.itemId !== kiloFolder.itemId ? level : {
+                ...level,
+                savedKiloPdf: pdf.name,
+                documents: {
+                  ...level.documents,
+                  items: [pdf, ...level.documents.items.filter((item) => item.id !== pdf.id)],
+                },
+              }));
+            }}
+          />
+        ) : null}
 
         <div className="mobile-folder-detail-head">
           <div>
@@ -4063,6 +4102,9 @@ function MobileProjectFoldersPanel({ assignment }: { assignment: MobileAssignmen
           ) : null}
         </div>
 
+        {kiloFolder?.savedKiloPdf ? (
+          <p className="mobile-folder-kilo-success" role="status">„{kiloFolder.savedKiloPdf}“ wurde abgelegt.</p>
+        ) : null}
         {currentLoading ? <div className="empty-panel">Dateien werden geladen...</div> : null}
         {documentsError ? <div className="form-error">{documentsError}</div> : null}
         {folderNavigationError ? <div className="form-error">{folderNavigationError}</div> : null}

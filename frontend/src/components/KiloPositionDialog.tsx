@@ -1,8 +1,9 @@
-import { LoaderCircle, Save, Search, X } from "lucide-react";
+import { LoaderCircle, Plus, Save, Search, Trash2, X } from "lucide-react";
 import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -15,26 +16,29 @@ import { ApiError, api } from "../lib/api";
 import {
   buildKiloPositionSubmissionRows,
   calculateKiloPositionWeights,
+  createEmptyKiloPositionRow,
   createEmptyKiloPositionRows,
   findKiloPositionArticle,
   formatExactWeight,
   getLocalIsoDate,
+  KILO_POSITION_ROW_COUNT,
   prepareKiloPositionCatalog,
   searchKiloPositionCatalog,
   type KiloPositionCatalog,
   type KiloPositionCatalogRow,
-  type KiloPositionCreatedDocument,
   type KiloPositionDraftRow,
+  type KiloPositionTarget,
 } from "../lib/kiloPositions";
+import { useMobileModalStack } from "../lib/useMobileModalStack";
+import type { ProjectFolderDocumentItem } from "../types/site";
 
 import "./KiloPositionDialog.css";
 
-type KiloPositionDialogProps = {
-  siteId: number;
+type KiloPositionDialogProps = KiloPositionTarget & {
   projectLabel: string;
   folderItemId: string;
   onClose: () => void;
-  onCompleted: (document: KiloPositionCreatedDocument) => void;
+  onCompleted: (document: ProjectFolderDocumentItem) => void;
 };
 
 type SearchField = "article" | "description";
@@ -42,11 +46,18 @@ type ActiveSearch = { rowIndex: number; field: SearchField; activeIndex: number 
 
 export function KiloPositionDialog({
   siteId,
+  assignmentId,
   projectLabel,
   folderItemId,
   onClose,
   onCompleted,
 }: KiloPositionDialogProps) {
+  const isMobile = assignmentId !== undefined;
+  useMobileModalStack(isMobile);
+  const target = useMemo<KiloPositionTarget>(
+    () => assignmentId === undefined ? { siteId } : { assignmentId },
+    [assignmentId, siteId],
+  );
   const id = useId().replaceAll(":", "");
   const dialogRef = useRef<HTMLElement | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -58,7 +69,9 @@ export function KiloPositionDialog({
   const [catalog, setCatalog] = useState<KiloPositionCatalog | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [loadVersion, setLoadVersion] = useState(0);
-  const [rows, setRows] = useState<KiloPositionDraftRow[]>(createEmptyKiloPositionRows);
+  const [rows, setRows] = useState<KiloPositionDraftRow[]>(
+    () => isMobile ? [createEmptyKiloPositionRow()] : createEmptyKiloPositionRows(),
+  );
   const [sheet, setSheet] = useState("1");
   const [documentDate, setDocumentDate] = useState(initialDateRef.current);
   const [activeSearch, setActiveSearch] = useState<ActiveSearch | null>(null);
@@ -85,7 +98,7 @@ export function KiloPositionDialog({
     const controller = new AbortController();
     setCatalog(null);
     setCatalogError(null);
-    void api.kiloPositionCatalog(siteId, { signal: controller.signal }).then((response) => {
+    void api.kiloPositionCatalog(target, { signal: controller.signal }).then((response) => {
       if (active) setCatalog(response);
     }).catch((error) => {
       if (!active || error instanceof DOMException && error.name === "AbortError") return;
@@ -95,9 +108,10 @@ export function KiloPositionDialog({
       active = false;
       controller.abort();
     };
-  }, [loadVersion, siteId]);
+  }, [loadVersion, target]);
 
   useEffect(() => {
+    const opener = openerRef.current;
     document.body.classList.add("kilo-position-dialog-open");
     const focusTimer = window.setTimeout(() => closeButtonRef.current?.focus(), 0);
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -126,9 +140,28 @@ export function KiloPositionDialog({
       window.clearTimeout(focusTimer);
       document.body.classList.remove("kilo-position-dialog-open");
       document.removeEventListener("keydown", handleKeyDown);
-      openerRef.current?.focus();
+      opener?.focus({ preventScroll: true });
     };
   }, []);
+
+  // Mobile browsers can overlay the keyboard without resizing the layout viewport.
+  useLayoutEffect(() => {
+    const viewport = window.visualViewport;
+    const backdrop = dialogRef.current?.parentElement;
+    if (!isMobile || !viewport || !backdrop) return;
+    function updateViewport() {
+      if (!viewport || !backdrop || viewport.scale !== 1) return;
+      backdrop.style.top = `${viewport.offsetTop}px`;
+      backdrop.style.height = `${viewport.height}px`;
+    }
+    updateViewport();
+    viewport.addEventListener("resize", updateViewport);
+    viewport.addEventListener("scroll", updateViewport);
+    return () => {
+      viewport.removeEventListener("resize", updateViewport);
+      viewport.removeEventListener("scroll", updateViewport);
+    };
+  }, [isMobile]);
 
   const preparedCatalog = useMemo(
     () => catalog ? prepareKiloPositionCatalog(catalog) : null,
@@ -141,13 +174,43 @@ export function KiloPositionDialog({
       : rows[activeSearch.rowIndex]?.description ?? ""
     : "";
   const suggestions = useMemo(
-    () => preparedCatalog && activeSearch ? searchKiloPositionCatalog(preparedCatalog, activeQuery) : [],
-    [activeQuery, activeSearch, preparedCatalog],
+    () => preparedCatalog && activeSearch && (!isMobile || activeQuery.trim())
+      ? searchKiloPositionCatalog(preparedCatalog, activeQuery) : [],
+    [activeQuery, activeSearch, isMobile, preparedCatalog],
   );
   const weightSummary = useMemo(
     () => preparedCatalog ? calculateKiloPositionWeights(rows, preparedCatalog) : null,
     [preparedCatalog, rows],
   );
+
+  useLayoutEffect(() => {
+    if (!isMobile || !activeSearch) return;
+    const search = dialogRef.current?.querySelector(".kilo-position-combobox:focus-within");
+    if (!search) return;
+    const reveal = () => search.scrollIntoView({ block: "nearest" });
+    reveal();
+    window.visualViewport?.addEventListener("resize", reveal);
+    return () => window.visualViewport?.removeEventListener("resize", reveal);
+  }, [activeSearch, isMobile, suggestions.length]);
+
+  function addPosition(): void {
+    if (rows.length >= KILO_POSITION_ROW_COUNT) return;
+    setActiveSearch(null);
+    setFormError(null);
+    setRows([...rows, createEmptyKiloPositionRow()]);
+    requestAnimationFrame(() => {
+      dialogRef.current?.querySelector<HTMLInputElement>(`[data-kilo-row="${rows.length}"] input`)?.focus();
+    });
+  }
+
+  function removePosition(rowIndex: number): void {
+    setActiveSearch(null);
+    setFormError(null);
+    setRows(rows.length === 1 ? [createEmptyKiloPositionRow()] : rows.filter((_, index) => index !== rowIndex));
+    setChangedCatalogRows(new Set([...changedCatalogRows]
+      .filter((index) => index !== rowIndex)
+      .map((index) => index > rowIndex ? index - 1 : index)));
+  }
 
   function updateSearchValue(rowIndex: number, field: SearchField, value: string): void {
     const exactArticle = field === "article" && preparedCatalog
@@ -179,6 +242,9 @@ export function KiloPositionDialog({
     } : row));
     setActiveSearch(null);
     setFormError(null);
+    if (isMobile) {
+      dialogRef.current?.querySelector<HTMLInputElement>(`[data-kilo-row="${rowIndex}"] input[inputmode="decimal"]`)?.focus();
+    }
   }
 
   function handleSearchKeyDown(
@@ -236,14 +302,16 @@ export function KiloPositionDialog({
     if (!submission.ok) {
       setFormError(submission.error);
       if (submission.rowIndex !== undefined) {
-        document.querySelector<HTMLInputElement>(`[data-kilo-row="${submission.rowIndex}"] input`)?.focus();
+        const row = rows[submission.rowIndex];
+        const field = findKiloPositionArticle(preparedCatalog, row.articleNumber) ? 'input[inputmode="decimal"]' : "input";
+        dialogRef.current?.querySelector<HTMLInputElement>(`[data-kilo-row="${submission.rowIndex}"] ${field}`)?.focus();
       }
       return;
     }
     setIsSaving(true);
     setFormError(null);
     try {
-      const document = await api.createKiloPosition(siteId, {
+      const document = await api.createKiloPosition(target, {
         folder_item_id: folderItemId,
         revision: catalog.revision,
         sheet: normalizedSheet,
@@ -255,7 +323,7 @@ export function KiloPositionDialog({
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
         try {
-          const freshCatalog = await api.kiloPositionCatalog(siteId, { refresh: true });
+          const freshCatalog = await api.kiloPositionCatalog(target, { refresh: true });
           const freshPrepared = prepareKiloPositionCatalog(freshCatalog);
           const changedRows = new Set<number>();
           const reconciledRows = rows.map((row, index) => {
@@ -270,6 +338,7 @@ export function KiloPositionDialog({
           setRows(reconciledRows);
           setCatalog(freshCatalog);
           setChangedCatalogRows(changedRows);
+          if (isMobile) dialogRef.current?.querySelector(".kilo-position-workspace")?.scrollTo(0, 0);
           setCatalogNotice(changedRows.size > 0
             ? "Die Artikelstammdaten wurden aktualisiert. Geänderte Zeilen sind markiert; bitte vor dem erneuten Speichern prüfen."
             : "Die Artikelstammdaten wurden aktualisiert. Bitte die Eingaben prüfen und erneut speichern.");
@@ -295,14 +364,14 @@ export function KiloPositionDialog({
     >
       <section
         ref={dialogRef}
-        className="kilo-position-dialog"
+        className={`kilo-position-dialog${isMobile ? " is-mobile-entry" : ""}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby={`${id}-title`}
       >
         <header className="kilo-position-dialog-header">
           <div>
-            <span>Aufmaß · Kilopositionen</span>
+            <span>{isMobile ? projectLabel : "Aufmaß · Kilopositionen"}</span>
             <h2 id={`${id}-title`}>Kilopositionen erfassen</h2>
           </div>
           <button
@@ -322,7 +391,7 @@ export function KiloPositionDialog({
             <div className="kilo-position-state" role="status">
               <LoaderCircle aria-hidden="true" className="is-spinning" />
               <strong>Artikelkatalog wird geladen …</strong>
-              <span>Die Suche steht danach für alle 23 Zeilen lokal bereit.</span>
+              <span>Die Suche steht danach für alle {KILO_POSITION_ROW_COUNT} Zeilen lokal bereit.</span>
             </div>
           ) : catalogError ? (
             <div className="kilo-position-state is-error" role="alert">
@@ -332,19 +401,19 @@ export function KiloPositionDialog({
             </div>
           ) : catalog && preparedCatalog ? (
             <div className="kilo-position-paper">
-              <div className="kilo-position-paper-heading">
+              {!isMobile && <div className="kilo-position-paper-heading">
                 <div>
                   <span>Kalender BEG</span>
                   <h3>Kilopositionen</h3>
                 </div>
                 <strong>Massenaufstellung</strong>
-              </div>
+              </div>}
 
               <div className="kilo-position-meta-grid">
-                <label>
+                {!isMobile && <label>
                   <span>Projekt</span>
                   <input value={projectLabel} readOnly aria-readonly="true" />
-                </label>
+                </label>}
                 <label>
                   <span>Aufmaßblatt</span>
                   <input
@@ -390,14 +459,29 @@ export function KiloPositionDialog({
                           data-kilo-row={rowIndex}
                           className={changedCatalogRows.has(rowIndex) ? "is-catalog-changed" : undefined}
                         >
-                          <th className="kilo-position-row-number" scope="row">{rowIndex + 1}</th>
+                          <th className="kilo-position-row-number" scope="row">
+                            {isMobile ? (
+                              <>
+                                <span>Position {rowIndex + 1}</span>
+                                <button
+                                  type="button"
+                                  className="kilo-position-icon-button"
+                                  aria-label={`Position ${rowIndex + 1} entfernen`}
+                                  disabled={isSaving || (rows.length === 1 && !row.articleNumber && !row.description && !row.quantity)}
+                                  onClick={() => removePosition(rowIndex)}
+                                >
+                                  <Trash2 aria-hidden="true" />
+                                </button>
+                              </>
+                            ) : rowIndex + 1}
+                          </th>
                           <td className="kilo-position-search-cell is-article" data-label="Artikelnummer">
                             <SearchInput
                               id={`${id}-article-${rowIndex}`}
                               label={`Artikelnummer, Zeile ${rowIndex + 1}`}
                               value={row.articleNumber}
                               disabled={isSaving}
-                              isOpen={isArticleSearch}
+                              isOpen={isArticleSearch && (!isMobile || Boolean(activeQuery.trim()))}
                               activeIndex={isArticleSearch ? activeSearch.activeIndex : -1}
                               suggestions={suggestions}
                               onFocus={() => setActiveSearch({ rowIndex, field: "article", activeIndex: -1 })}
@@ -407,13 +491,13 @@ export function KiloPositionDialog({
                               onClose={() => setActiveSearch(null)}
                             />
                           </td>
-                          <td className="kilo-position-search-cell is-description" data-label="Kurztyp">
+                          <td className="kilo-position-search-cell is-description" data-label={isMobile ? "Artikelbegriff" : "Kurztyp"}>
                             <SearchInput
                               id={`${id}-description-${rowIndex}`}
-                              label={`Kurztyp, Zeile ${rowIndex + 1}`}
+                              label={`${isMobile ? "Artikelbegriff" : "Kurztyp"}, Zeile ${rowIndex + 1}`}
                               value={row.description}
                               disabled={isSaving}
-                              isOpen={isDescriptionSearch}
+                              isOpen={isDescriptionSearch && (!isMobile || Boolean(activeQuery.trim()))}
                               activeIndex={isDescriptionSearch ? activeSearch.activeIndex : -1}
                               suggestions={suggestions}
                               onFocus={() => setActiveSearch({ rowIndex, field: "description", activeIndex: -1 })}
@@ -434,8 +518,8 @@ export function KiloPositionDialog({
                               onChange={(event) => updateQuantity(rowIndex, event)}
                             />
                           </td>
-                          <td className="kilo-position-unit-cell" data-label="ME">{article?.unit || "-"}</td>
-                          <td className="kilo-position-weight-cell" data-label="Gewicht">
+                          <td className="kilo-position-unit-cell" data-label="Einheit">{article?.unit || "-"}</td>
+                          <td className="kilo-position-weight-cell" data-label="Gewicht in kg">
                             {formatExactWeight(weightSummary?.lineWeights[rowIndex] ?? null)}
                           </td>
                         </tr>
@@ -444,6 +528,18 @@ export function KiloPositionDialog({
                   </tbody>
                 </table>
               </div>
+
+              {isMobile && (
+                <button
+                  type="button"
+                  className="kilo-position-secondary-button kilo-position-add"
+                  disabled={isSaving || rows.length >= KILO_POSITION_ROW_COUNT}
+                  onClick={addPosition}
+                >
+                  <Plus aria-hidden="true" />
+                  Position hinzufügen ({rows.length}/{KILO_POSITION_ROW_COUNT})
+                </button>
+              )}
 
               <div className="kilo-position-total">
                 <div>
@@ -475,7 +571,7 @@ export function KiloPositionDialog({
             onClick={() => void submit()}
           >
             {isSaving ? <LoaderCircle aria-hidden="true" className="is-spinning" /> : <Save aria-hidden="true" />}
-            {isSaving ? "Wird gespeichert …" : "Speichern und ablegen"}
+            {isSaving ? "Wird gespeichert …" : isMobile ? "PDF ablegen" : "Speichern und ablegen"}
           </button>
         </footer>
       </section>
@@ -526,12 +622,14 @@ function SearchInput({
         aria-controls={isOpen ? listId : undefined}
         aria-activedescendant={activeOptionId}
         autoComplete="off"
+        autoCapitalize="none"
+        spellCheck={false}
         value={value}
         disabled={disabled}
         onFocus={onFocus}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={onKeyDown}
-        onBlur={() => window.setTimeout(onClose, 100)}
+        onBlur={onClose}
       />
       {isOpen ? (
         <div id={listId} className="kilo-position-suggestions" role="listbox" aria-label={`${label} suchen`}>
