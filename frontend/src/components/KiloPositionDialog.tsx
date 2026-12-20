@@ -29,6 +29,7 @@ import {
   type KiloPositionDraftRow,
   type KiloPositionTarget,
 } from "../lib/kiloPositions";
+import { bindMobileKiloViewport } from "../lib/mobileKiloViewport";
 import { useMobileModalStack } from "../lib/useMobileModalStack";
 import type { ProjectFolderDocumentItem } from "../types/site";
 
@@ -144,23 +145,8 @@ export function KiloPositionDialog({
     };
   }, []);
 
-  // Mobile browsers can overlay the keyboard without resizing the layout viewport.
   useLayoutEffect(() => {
-    const viewport = window.visualViewport;
-    const backdrop = dialogRef.current?.parentElement;
-    if (!isMobile || !viewport || !backdrop) return;
-    function updateViewport() {
-      if (!viewport || !backdrop || viewport.scale !== 1) return;
-      backdrop.style.top = `${viewport.offsetTop}px`;
-      backdrop.style.height = `${viewport.height}px`;
-    }
-    updateViewport();
-    viewport.addEventListener("resize", updateViewport);
-    viewport.addEventListener("scroll", updateViewport);
-    return () => {
-      viewport.removeEventListener("resize", updateViewport);
-      viewport.removeEventListener("scroll", updateViewport);
-    };
+    if (isMobile && dialogRef.current) return bindMobileKiloViewport(dialogRef.current);
   }, [isMobile]);
 
   const preparedCatalog = useMemo(
@@ -183,23 +169,13 @@ export function KiloPositionDialog({
     [preparedCatalog, rows],
   );
 
-  useLayoutEffect(() => {
-    if (!isMobile || !activeSearch) return;
-    const search = dialogRef.current?.querySelector(".kilo-position-combobox:focus-within");
-    if (!search) return;
-    const reveal = () => search.scrollIntoView({ block: "nearest" });
-    reveal();
-    window.visualViewport?.addEventListener("resize", reveal);
-    return () => window.visualViewport?.removeEventListener("resize", reveal);
-  }, [activeSearch, isMobile, suggestions.length]);
-
   function addPosition(): void {
     if (rows.length >= KILO_POSITION_ROW_COUNT) return;
     setActiveSearch(null);
     setFormError(null);
     setRows([...rows, createEmptyKiloPositionRow()]);
     requestAnimationFrame(() => {
-      dialogRef.current?.querySelector<HTMLInputElement>(`[data-kilo-row="${rows.length}"] input`)?.focus();
+      dialogRef.current?.querySelector<HTMLInputElement>(`[data-kilo-row="${rows.length}"] input`)?.focus({ preventScroll: true });
     });
   }
 
@@ -243,7 +219,7 @@ export function KiloPositionDialog({
     setActiveSearch(null);
     setFormError(null);
     if (isMobile) {
-      dialogRef.current?.querySelector<HTMLInputElement>(`[data-kilo-row="${rowIndex}"] input[inputmode="decimal"]`)?.focus();
+      dialogRef.current?.querySelector<HTMLInputElement>(`[data-kilo-row="${rowIndex}"] input[inputmode="decimal"]`)?.focus({ preventScroll: true });
     }
   }
 
@@ -304,7 +280,7 @@ export function KiloPositionDialog({
       if (submission.rowIndex !== undefined) {
         const row = rows[submission.rowIndex];
         const field = findKiloPositionArticle(preparedCatalog, row.articleNumber) ? 'input[inputmode="decimal"]' : "input";
-        dialogRef.current?.querySelector<HTMLInputElement>(`[data-kilo-row="${submission.rowIndex}"] ${field}`)?.focus();
+        dialogRef.current?.querySelector<HTMLInputElement>(`[data-kilo-row="${submission.rowIndex}"] ${field}`)?.focus({ preventScroll: isMobile });
       }
       return;
     }
@@ -529,31 +505,39 @@ export function KiloPositionDialog({
                 </table>
               </div>
 
-              {isMobile && (
-                <button
-                  type="button"
-                  className="kilo-position-secondary-button kilo-position-add"
-                  disabled={isSaving || rows.length >= KILO_POSITION_ROW_COUNT}
-                  onClick={addPosition}
-                >
-                  <Plus aria-hidden="true" />
-                  Position hinzufügen ({rows.length}/{KILO_POSITION_ROW_COUNT})
-                </button>
-              )}
-
               <div className="kilo-position-total">
+                {isMobile && (
+                  <button
+                    type="button"
+                    className="kilo-position-secondary-button kilo-position-add"
+                    aria-label="Position hinzufügen"
+                    title={`Position hinzufügen (${rows.length}/${KILO_POSITION_ROW_COUNT})`}
+                    disabled={isSaving || rows.length >= KILO_POSITION_ROW_COUNT}
+                    onClick={addPosition}
+                  >
+                    <Plus aria-hidden="true" />
+                  </button>
+                )}
                 <div>
-                  <span>{weightSummary?.unknownCount && weightSummary.total ? "Teilsumme in kg" : "Gesamtgewicht in kg"}</span>
-                  <strong>{formatExactWeight(weightSummary?.total ?? null)}</strong>
+                  <span>
+                    {weightSummary?.unknownCount && weightSummary.total ? "Teilsumme" : "Gesamtgewicht"}
+                    {!isMobile && " in kg"}
+                  </span>
+                  <strong>
+                    {formatExactWeight(weightSummary?.total ?? null)}
+                    {isMobile && weightSummary?.total ? "\u00a0kg" : ""}
+                  </strong>
                 </div>
-                <p>
-                  Berechnung aus den ungerundeten Einzelwerten.
-                  {weightSummary?.unknownCount
-                    ? weightSummary.total
-                      ? " Teilsumme – Gewichte fehlen."
-                      : " Gewichte fehlen."
-                    : ""}
-                </p>
+                {!isMobile && (
+                  <p>
+                    Berechnung aus den ungerundeten Einzelwerten.
+                    {weightSummary?.unknownCount
+                      ? weightSummary.total
+                        ? " Teilsumme – Gewichte fehlen."
+                        : " Gewichte fehlen."
+                      : ""}
+                  </p>
+                )}
               </div>
             </div>
           ) : null}
