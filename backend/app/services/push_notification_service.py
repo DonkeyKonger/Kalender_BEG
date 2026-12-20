@@ -6,15 +6,17 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 import jwt
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import settings
 from app.models.assignment import Assignment
 from app.models.enums import UserRole
+from app.models.person import Person
 from app.models.push_notification import PendingPlanPushNotification, UserPushDevice
 from app.models.site import Site
 from app.models.site_measurement_item import SiteMeasurementBatch
@@ -26,6 +28,33 @@ logger = logging.getLogger(__name__)
 
 FCM_TOKEN_URL = "https://oauth2.googleapis.com/token"
 FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
+
+BERLIN_TZ = ZoneInfo("Europe/Berlin")
+PUSH_PLAN_SEND_HOUR = 15
+
+
+def _plan_cutoff(now: datetime) -> datetime:
+    return now.astimezone(BERLIN_TZ).replace(
+        hour=PUSH_PLAN_SEND_HOUR, minute=0, second=0, microsecond=0
+    )
+
+
+def is_plan_send_time(now: datetime) -> bool:
+    cutoff = _plan_cutoff(now)
+    return cutoff <= now < cutoff + timedelta(minutes=1)
+
+
+def _active_monteurs():
+    return (
+        select(User.id)
+        .join(Person, Person.id == User.person_id)
+        .where(
+            User.role == UserRole.MONTEUR,
+            User.is_active.is_(True),
+            Person.is_active.is_(True),
+            Person.deleted_at.is_(None),
+        )
+    )
 
 
 class PushNotificationService:
@@ -78,27 +107,38 @@ class PushNotificationService:
             self.db.commit()
 
     def record_plan_change_for_person(self, person_id: int) -> None:
-        user = self.db.scalar(
-            select(User).where(
-                User.person_id == person_id,
-                User.role == UserRole.MONTEUR,
-                User.is_active.is_(True),
-            )
+        # Serialize edits and dispatches on the account, even for the first edit
+        # when there is no queue row to lock yet. The caller owns the transaction.
+        user_id = self.db.scalar(
+            _active_monteurs()
+            .where(User.person_id == person_id)
+            .order_by(User.id)
+            .limit(1)
+            .with_for_update(of=User, key_share=True)
         )
-        if user is None:
+        if user_id is None:
             return
 
         now = _utcnow()
+        cutoff = _plan_cutoff(now)
+        if now < cutoff:
+            cutoff -= timedelta(days=1)
+        # Edits from 15:00 onward belong to tomorrow, even if today's
+        # scheduler has not yet picked up the previous changes.
         pending = self.db.scalar(
-            select(PendingPlanPushNotification).where(
-                PendingPlanPushNotification.user_id == user.id,
+            select(PendingPlanPushNotification)
+            .where(
+                PendingPlanPushNotification.user_id == user_id,
                 PendingPlanPushNotification.sent_at.is_(None),
+                PendingPlanPushNotification.first_changed_at >= cutoff.astimezone(timezone.utc),
             )
+            .order_by(PendingPlanPushNotification.id)
+            .limit(1)
         )
         if pending is None:
             self.db.add(
                 PendingPlanPushNotification(
-                    user_id=user.id,
+                    user_id=user_id,
                     change_count=1,
                     first_changed_at=now,
                     last_changed_at=now,
@@ -109,29 +149,51 @@ class PushNotificationService:
             pending.last_changed_at = now
 
     def send_due_plan_change_notifications(self) -> int:
-        pending_notifications = list(
-            self.db.scalars(
-                select(PendingPlanPushNotification).where(
-                    PendingPlanPushNotification.sent_at.is_(None)
-                )
-            )
-        )
-        sent_count = 0
         now = _utcnow()
-        for pending in pending_notifications:
-            body = self._build_plan_change_body(
-                user_id=pending.user_id,
-                change_count=pending.change_count,
-            )
-            self.send_to_user(
-                user_id=pending.user_id,
-                title="Einsatzplanung aktualisiert",
-                body=body,
-                data={"type": "plan_update", "target": "assignments"},
-            )
-            pending.sent_at = now
-            sent_count += 1
-        self.db.commit()
+        if not is_plan_send_time(now):
+            return 0
+        cutoff = _plan_cutoff(now)
+        day_start = cutoff.replace(hour=0).astimezone(timezone.utc)
+        queue = PendingPlanPushNotification
+        due = (queue.sent_at.is_(None), queue.first_changed_at < cutoff.astimezone(timezone.utc))
+        recipients = self.db.scalars(
+            select(queue.user_id).where(*due).distinct().order_by(queue.user_id)
+        ).all()
+        sent_count = 0
+        for user_id in recipients:
+            try:
+                # A second worker waits for the first transaction and then checks
+                # the durable day marker. Old duplicate rows form a single batch.
+                active = self.db.scalar(
+                    _active_monteurs()
+                    .where(User.id == user_id)
+                    .with_for_update(of=User, key_share=True)
+                )
+                already_processed = select(queue.id).where(
+                    queue.user_id == user_id, queue.sent_at >= day_start
+                ).exists()
+                counts = self.db.scalars(
+                    update(queue)
+                    .where(*due, queue.user_id == user_id, ~already_processed)
+                    .values(sent_at=now)
+                    .returning(queue.change_count)
+                    .execution_options(synchronize_session=False)
+                ).all()
+                # sent_at closes queue entries. Commit before reaching Firebase
+                # so a restart or an ambiguous network result cannot replay them.
+                self.db.commit()
+                if not counts or active is None:
+                    continue
+                self.send_to_user(
+                    user_id=user_id,
+                    title="Einsatzplanung aktualisiert",
+                    body=self._build_plan_change_body(user_id=user_id, change_count=sum(counts)),
+                    data={"type": "plan_update", "target": "assignments"},
+                )
+                sent_count += 1
+            except Exception:
+                self.db.rollback()
+                logger.exception("Plan notification failed: user_id=%s.", user_id)
         return sent_count
 
     def send_measurement_reviewed(self, *, user_id: int | None, site_id: int, batch_id: int) -> None:
@@ -209,7 +271,7 @@ class PushNotificationService:
     def _build_plan_change_body(self, *, user_id: int, change_count: int) -> str:
         user = self.db.get(User, user_id)
         if user is not None and user.person_id is not None:
-            tomorrow = date.today() + timedelta(days=1)
+            tomorrow = _utcnow().astimezone(BERLIN_TZ).date() + timedelta(days=1)
             overmorrow = tomorrow + timedelta(days=1)
             lines = []
             for label, target_date in (("Morgen", tomorrow), ("Übermorgen", overmorrow)):

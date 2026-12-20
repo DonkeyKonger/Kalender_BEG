@@ -3,17 +3,14 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import suppress
-from datetime import datetime
-from zoneinfo import ZoneInfo
+from datetime import datetime, timezone
 
 from app.core.config import settings
 from app.core.database import SessionLocal
-from app.services.push_notification_service import PushNotificationService
+from app.services.push_notification_service import PushNotificationService, is_plan_send_time
 
 
-PUSH_PLAN_CHECK_INTERVAL_SECONDS = 60
-PUSH_PLAN_SEND_HOUR = 15
-BERLIN_TZ = ZoneInfo("Europe/Berlin")
+PUSH_PLAN_CHECK_INTERVAL_SECONDS = 10
 
 logger = logging.getLogger(__name__)
 _scheduler_task: asyncio.Task[None] | None = None
@@ -50,14 +47,11 @@ async def stop_push_plan_scheduler() -> None:
 
 
 async def _push_plan_loop(*, interval_seconds: int) -> None:
-    last_run_date: str | None = None
     while True:
-        now = datetime.now(BERLIN_TZ)
-        today_key = now.date().isoformat()
-        if now.hour >= PUSH_PLAN_SEND_HOUR and last_run_date != today_key:
+        if is_plan_send_time(datetime.now(timezone.utc)):
             sent_count = await asyncio.to_thread(run_push_plan_notifications_once)
-            last_run_date = today_key
-            logger.info("Push plan scheduler run completed: sent_count=%s", sent_count)
+            if sent_count:
+                logger.info("Push plan scheduler run completed: sent_count=%s", sent_count)
         await asyncio.sleep(interval_seconds)
 
 

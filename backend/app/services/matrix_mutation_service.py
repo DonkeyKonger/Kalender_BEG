@@ -223,7 +223,7 @@ class MatrixMutationService:
             new_value={**requested, "created_count": len(created)},
         )
         push_notifications = PushNotificationService(self.db)
-        for person_id in affected_person_ids:
+        for person_id in sorted(affected_person_ids):
             push_notifications.record_plan_change_for_person(person_id)
         self.db.commit()
         return {
