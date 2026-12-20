@@ -2,9 +2,28 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  absenceTypesOnDate,
   planningAbsenceTypePriority,
   sortPlanningAbsenceEntries,
 } from "../src/lib/planningAbsenceSort.ts";
+
+test("the time calendar includes both absence boundaries across months and years", () => {
+  const vacation = [{ absence_type: "vacation", start_date: "2026-12-30", end_date: "2027-01-03" }];
+  assert.deepEqual(absenceTypesOnDate(vacation, "2026-12-29"), []);
+  assert.deepEqual(absenceTypesOnDate(vacation, "2026-12-30"), ["vacation"]);
+  assert.deepEqual(absenceTypesOnDate(vacation, "2027-01-01"), ["vacation"]);
+  assert.deepEqual(absenceTypesOnDate(vacation, "2027-01-03"), ["vacation"]);
+  assert.deepEqual(absenceTypesOnDate(vacation, "2027-01-04"), []);
+});
+
+test("overlapping absences use the planning color priority and show each type once", () => {
+  const date = "2026-12-21";
+  const records = ["other", "school", "free", "vacation", "sick", "free"].map((absence_type) => ({
+    absence_type, start_date: date, end_date: date,
+  }));
+  assert.deepEqual(absenceTypesOnDate(records, date), ["sick", "vacation", "free", "school", "other"]);
+  assert.deepEqual(absenceTypesOnDate([], date), []);
+});
 
 function classic(id, absenceType, personName) {
   return {

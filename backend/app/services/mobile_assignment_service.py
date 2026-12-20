@@ -11,15 +11,18 @@ from app.models.enums import AssignmentType, SiteStatus, UserRole
 from app.models.person import Person
 from app.models.site import Site
 from app.models.user import User
+from app.repositories.absence_repository import AbsenceRepository
 from app.schemas.assignment import AssignmentCreate
 from app.schemas.site_note import MobileSiteNote, MobileProjectNotes
 from app.schemas.mobile import (
     MobileAssignment,
     MobileAssignmentColleague,
+    MobileAssignmentHistoryResponse,
     MobileAssignmentSiteHistoryResponse,
     MobileAssignmentSiteSummary,
     MobileAssignmentSitesResponse,
     MobileAssignmentsResponse,
+    MobileCalendarAbsence,
     MobilePerson,
     MobileSelfPlanRequest,
     MobileSite,
@@ -71,13 +74,30 @@ class MobileAssignmentService:
         current_user: User,
         start: date,
         end: date,
-    ) -> MobileAssignmentsResponse:
-        return self._list_own_assignments(
+    ) -> MobileAssignmentHistoryResponse:
+        history = self._list_own_assignments(
             current_user=current_user,
             start=start,
             end=end,
             max_days=MAX_HISTORY_DAYS,
             view="history",
+        )
+        # A planned absence may cover days without any assignment.
+        absences = AbsenceRepository(self.db).list(
+            person_id=self._require_person_id(current_user), start=start, end=end,
+        )
+        return MobileAssignmentHistoryResponse(
+            start_date=start,
+            end_date=end,
+            assignments=history.assignments,
+            absences=[
+                MobileCalendarAbsence(
+                    absence_type=absence.absence_type,
+                    start_date=max(start, absence.start_date),
+                    end_date=min(end, absence.end_date),
+                )
+                for absence in absences
+            ],
         )
 
     def list_own_assignment_sites(

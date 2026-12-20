@@ -48,6 +48,17 @@ test("calendar day selection, highlights and day-view navigation stay connected"
   assert.match(pageSource, /className="mobile-calendar-month-button" type="button" onClick=\{\(\) => setActiveView\("month"\)\}/);
 });
 
+test("the time calendar marks absence days with the colors from the absence overview", () => {
+  assert.match(pageSource, /data-absence=\{dayAbsences\[0\]\}/);
+  assert.match(pageSource, /className="mobile-calendar-absence"[^>]+data-absence=\{type\}/);
+  for (const type of ["vacation", "free", "school", "sick", "other"]) {
+    const color = styles.match(new RegExp(`\\.absence-block-${type}\\s*\\{\\s*background:\\s*(#[0-9a-f]+);`))?.[1];
+    assert.ok(color, `missing absence overview color for ${type}`);
+    const mobile = styles.match(new RegExp(`\\.mobile-calendar-grid \\[data-absence="${type}"\\]\\s*\\{[^}]*--absence-color:\\s*(#[0-9a-f]+);`))?.[1];
+    assert.equal(mobile, color);
+  }
+});
+
 // Execute the existing date helpers, not a second implementation of calendar logic.
 const ast = ts.createSourceFile("MobileTimeEntryPage.tsx", pageSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const dateHelpers = ["buildMonthGrid", "startOfMonth", "endOfMonth", "addMonths", "addDays", "toIsoDate"];

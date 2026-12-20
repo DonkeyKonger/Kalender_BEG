@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { useNavigate } from "react-router-dom";
 
 import { useAuth } from "../auth/AuthContext";
+import { absenceTypeLabels } from "../components/StatusBadge";
 import { ApiError, api } from "../lib/api";
 import {
   formatGermanMonthYear as formatMonth,
@@ -15,8 +16,9 @@ import {
   buildOvernightStatusPayload,
   resolveOvernightStatusForWorkDate,
 } from "../lib/overnightStatus";
+import { absenceTypesOnDate } from "../lib/planningAbsenceSort";
 import { useMobileModalStack } from "../lib/useMobileModalStack";
-import type { MobileAssignment, MobileSite } from "../types/mobile";
+import type { MobileAssignment, MobileCalendarAbsence, MobileSite } from "../types/mobile";
 import type { OvernightStatus, TimeEntry, TimeEntryCreate, TimeEntryWeeklyReview } from "../types/timeEntry";
 
 type MobileTimeView = "month" | "day";
@@ -70,6 +72,7 @@ type TimeOverlapConflict = {
 };
 
 const WEEKDAY_LABELS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
+const MONTH_ABSENCE_LABELS = { ...absenceTypeLabels, free: "Ü-Std.", other: "Sonst." };
 const BREAK_THRESHOLD_MINUTES = 510;
 const BREAK_OPTION_MINUTES = [0, 15, 30, 45, 60, 90];
 const TIME_PICKER_HOURS = Array.from({ length: 24 }, (_, hour) => hour);
@@ -93,6 +96,7 @@ export function MobileTimeEntryPage() {
   const [entries, setEntries] = useState<TimeEntry[]>([]);
   const [weeklyReviews, setWeeklyReviews] = useState<TimeEntryWeeklyReview[]>([]);
   const [assignments, setAssignments] = useState<MobileAssignment[]>([]);
+  const [absences, setAbsences] = useState<MobileCalendarAbsence[]>([]);
   const [activeSites, setActiveSites] = useState<MobileSite[]>([]);
   const [editingEntryId, setEditingEntryId] = useState<number | null>(null);
   const [form, setForm] = useState<TimeFormState>({ siteId: "", startTime: "", endTime: "", breakMinutesOverride: null });
@@ -173,9 +177,11 @@ export function MobileTimeEntryPage() {
 
       if (assignmentResult.status === "fulfilled") {
         setAssignments(assignmentResult.value.assignments);
+        setAbsences(assignmentResult.value.absences ?? []);
       } else {
         setAssignments([]);
-        setAssignmentLoadError(getErrorMessage(assignmentResult.reason, "Planung konnte nicht geladen werden."));
+        setAbsences([]);
+        setAssignmentLoadError(getErrorMessage(assignmentResult.reason, "Einsätze und Fehlzeiten konnten nicht geladen werden."));
       }
 
       if (sitesResult.status === "fulfilled") {
@@ -661,8 +667,11 @@ export function MobileTimeEntryPage() {
               {calendarDays.map((day) => {
                 const dayEntries = entriesByDate.get(day.date) ?? [];
                 const daySummaries = buildDayWorkSummaries(dayEntries, siteById);
+                const dayAbsences = absenceTypesOnDate(absences, day.date);
                 const hasPlannedAssignment = assignments.some((assignment) => assignmentCoversDate(assignment, day.date));
                 const isDayLocked = reviewedWeekKeys.has(isoWeekKeyFromDate(day.date));
+                const hints = dayAbsences.map((type) => absenceTypeLabels[type]);
+                if (isDayLocked) hints.push("Vom Büro geprüft");
                 return (
                   <button
                     className={classNames(
@@ -676,12 +685,19 @@ export function MobileTimeEntryPage() {
                       isDayLocked && "is-locked",
                     )}
                     key={day.date}
-                    title={isDayLocked ? "Vom Büro geprüft" : undefined}
+                    data-absence={dayAbsences[0]}
+                    title={hints.join(" · ") || undefined}
                     type="button"
                     onClick={() => openDay(day.date)}
                   >
                     <span className="mobile-calendar-day-number">{day.day}</span>
                     <span className="mobile-calendar-day-events">
+                      {dayAbsences.map((type) => (
+                        <span className="mobile-calendar-absence" data-absence={type} key={type}>
+                          <span aria-hidden="true">{MONTH_ABSENCE_LABELS[type]}</span>
+                          <span className="sr-only">{absenceTypeLabels[type]}</span>
+                        </span>
+                      ))}
                       {daySummaries.slice(0, 2).map((summary) => (
                         <span className="mobile-calendar-event-chip" key={summary.key}>
                           <span>{summary.siteLabel}</span>

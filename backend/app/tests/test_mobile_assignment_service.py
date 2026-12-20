@@ -10,8 +10,9 @@ from sqlalchemy.pool import StaticPool
 import app.services.mobile_assignment_service as mobile_assignment_module
 from app.api.routes.me import list_my_assignment_history, list_my_assignments
 from app.models import Base
+from app.models.absence import Absence
 from app.models.assignment import Assignment
-from app.models.enums import AssignmentType, SiteStatus, UserRole
+from app.models.enums import AbsenceStatus, AbsenceType, AssignmentType, SiteStatus, UserRole
 from app.models.person import Person
 from app.models.site import Site
 from app.models.user import User
@@ -83,6 +84,51 @@ def load_history(db: Session, current_user: User):
         start=date(2025, 7, 14),
         end=date(2026, 7, 14),
     )
+
+
+def test_mobile_history_returns_only_own_active_absence_dates_even_without_assignments():
+    db, current_user, worker, colleague = history_context()
+    start, end = date(2026, 12, 21), date(2027, 1, 8)
+    day = timedelta(days=1)
+    db.add_all([
+        Absence(person=worker, absence_type=AbsenceType.VACATION,
+                start_date=start - day, end_date=start, note="Interne Notiz"),
+        Absence(person=worker, absence_type=AbsenceType.FREE,
+                start_date=start + day, end_date=start + day),
+        Absence(person=worker, absence_type=AbsenceType.SCHOOL,
+                start_date=start + 2 * day, end_date=start + 2 * day),
+        Absence(person=worker, absence_type=AbsenceType.OTHER,
+                start_date=date(2026, 12, 30), end_date=date(2027, 1, 4)),
+        Absence(person=worker, absence_type=AbsenceType.SICK,
+                start_date=end, end_date=end + day),
+        Absence(person=colleague, absence_type=AbsenceType.SICK, start_date=start, end_date=end),
+        Absence(person=worker, absence_type=AbsenceType.OTHER, start_date=start, end_date=end,
+                status=AbsenceStatus.CANCELLED),
+        Absence(person=worker, absence_type=AbsenceType.FREE,
+                start_date=end + day, end_date=end + day),
+    ])
+    db.commit()
+
+    history = list_my_assignment_history(start=start, end=end, current_user=current_user, db=db)
+    assert history.assignments == []
+    assert history.model_dump(mode="json")["absences"] == [
+        {"absence_type": "vacation", "start_date": "2026-12-21", "end_date": "2026-12-21"},
+        {"absence_type": "free", "start_date": "2026-12-22", "end_date": "2026-12-22"},
+        {"absence_type": "school", "start_date": "2026-12-23", "end_date": "2026-12-23"},
+        {"absence_type": "other", "start_date": "2026-12-30", "end_date": "2027-01-04"},
+        {"absence_type": "sick", "start_date": "2027-01-08", "end_date": "2027-01-08"},
+    ]
+    upcoming = list_my_assignments(start=start, end=end, current_user=current_user, db=db)
+    assert "absences" not in upcoming.model_dump()
+
+
+def test_mobile_history_cannot_load_absences_without_a_linked_person():
+    db, user, _, _ = history_context()
+    user.person = None
+    db.flush()
+    with pytest.raises(HTTPException) as error:
+        load_history(db, user)
+    assert error.value.status_code == 403
 
 
 def test_mobile_assignment_history_includes_single_past_planmatrix_day():

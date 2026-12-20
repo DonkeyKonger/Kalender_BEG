@@ -40,6 +40,7 @@ from app.schemas.measurement import (
 )
 from app.schemas.mobile import (
     MobileAssignment,
+    MobileAssignmentHistoryResponse,
     MobileAssignmentSiteHistoryResponse,
     MobileAssignmentSitesResponse,
     MobileAssignmentsResponse,
@@ -151,13 +152,13 @@ def list_my_assignments(
     )
 
 
-@router.get("/assignments/history", response_model=MobileAssignmentsResponse)
+@router.get("/assignments/history", response_model=MobileAssignmentHistoryResponse)
 def list_my_assignment_history(
     start: date,
     end: date,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-) -> MobileAssignmentsResponse:
+) -> MobileAssignmentHistoryResponse:
     return MobileAssignmentService(db).list_own_assignment_history(
         current_user=current_user,
         start=start,

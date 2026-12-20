@@ -8767,9 +8767,45 @@ body.mobile-modal-scroll-locked {
   background: #f8eeee;
 }
 
-.mobile-calendar-day.is-locked:not(.is-selected):hover,
-.mobile-calendar-day.is-locked:not(.is-selected):focus-visible {
+.mobile-calendar-day.is-locked:not(.is-selected, [data-absence]):hover,
+.mobile-calendar-day.is-locked:not(.is-selected, [data-absence]):focus-visible {
   background: #eef2f6;
+}
+
+.mobile-calendar-grid [data-absence="vacation"] { --absence-color: #16a34a; }
+.mobile-calendar-grid [data-absence="sick"] { --absence-color: #dc2626; }
+.mobile-calendar-grid [data-absence="school"] { --absence-color: #2563eb; }
+.mobile-calendar-grid [data-absence="free"] { --absence-color: #7c3aed; }
+.mobile-calendar-grid [data-absence="other"] { --absence-color: #64748b; }
+
+.mobile-calendar-grid .mobile-calendar-day[data-absence] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+  background: color-mix(in srgb, var(--absence-color) var(--absence-tint, 16%), white);
+  box-shadow: inset 0 3px var(--absence-color);
+}
+
+.mobile-calendar-day[data-absence].is-outside-month {
+  color: #64748b;
+  --absence-tint: 8%;
+}
+
+.mobile-calendar-day[data-absence].is-locked {
+  color: #536179;
+}
+
+.mobile-calendar-day[data-absence]:focus-visible {
+  outline: 2px solid #123f76;
+  outline-offset: -2px;
+}
+
+.mobile-calendar-absence {
+  color: color-mix(in srgb, var(--absence-color) 62%, black);
+  font-size: clamp(0.55rem, 2.6vw, 0.6875rem);
+  font-weight: 750;
+  line-height: 1.25;
+  text-align: center;
+  white-space: nowrap;
 }
 
 .mobile-calendar-day-number {
@@ -8854,6 +8890,13 @@ body.mobile-modal-scroll-locked {
   width: fit-content;
   background: #f2f4f7;
   color: #65738a;
+}
+
+.mobile-calendar-day[data-absence] .mobile-calendar-day-plan {
+  justify-self: center;
+  padding-inline: 1px;
+  font-size: clamp(0.54rem, 2.6vw, 0.6rem);
+  letter-spacing: -0.02em;
 }
 
 .mobile-week-strip {

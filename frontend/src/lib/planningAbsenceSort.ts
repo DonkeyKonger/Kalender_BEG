@@ -1,4 +1,5 @@
 import type { AbsenceType } from "../types/matrix";
+import type { MobileCalendarAbsence } from "../types/mobile";
 
 type SortableClassicAbsenceItem = {
   kind: "classic";
@@ -36,6 +37,16 @@ const germanNameCollator = new Intl.Collator("de-DE", {
 
 export function planningAbsenceTypePriority(absenceType: AbsenceType | string): number {
   return classicAbsenceTypePriority[absenceType as AbsenceType] ?? OTHER_ABSENCE_PRIORITY;
+}
+
+export function absenceTypesOnDate(absences: readonly MobileCalendarAbsence[], date: string): AbsenceType[] {
+  const types = new Set<AbsenceType>();
+  for (const absence of absences) {
+    if (absence.start_date <= date && date <= absence.end_date) {
+      types.add(absence.absence_type);
+    }
+  }
+  return [...types].sort((a, b) => planningAbsenceTypePriority(a) - planningAbsenceTypePriority(b));
 }
 
 export function sortPlanningAbsenceEntries<T extends SortablePlanningAbsenceItem>(entries: readonly T[]): T[] {

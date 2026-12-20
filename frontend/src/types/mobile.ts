@@ -1,4 +1,4 @@
-import type { AssignmentType, SiteStatus } from "./matrix";
+import type { AbsenceType, AssignmentType, SiteStatus } from "./matrix";
 import type { ToolMaterialCategory } from "./toolMaterial";
 
 export type MobilePerson = {
@@ -53,6 +53,16 @@ export type MobileAssignmentsResponse = {
   start_date: string;
   end_date: string;
   assignments: MobileAssignment[];
+};
+
+export type MobileCalendarAbsence = {
+  absence_type: AbsenceType;
+  start_date: string;
+  end_date: string;
+};
+
+export type MobileAssignmentHistoryResponse = MobileAssignmentsResponse & {
+  absences: MobileCalendarAbsence[];
 };
 
 export type MobileAssignmentSiteSummary = {

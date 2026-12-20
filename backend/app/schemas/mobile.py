@@ -71,6 +71,16 @@ class MobileAssignmentsResponse(BaseModel):
     assignments: list[MobileAssignment]
 
 
+class MobileCalendarAbsence(BaseModel):
+    absence_type: AbsenceType
+    start_date: Date
+    end_date: Date
+
+
+class MobileAssignmentHistoryResponse(MobileAssignmentsResponse):
+    absences: list[MobileCalendarAbsence]
+
+
 class MobileAssignmentSiteSummary(BaseModel):
     site: MobileSite
     last_assignment_date: Date
