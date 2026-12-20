@@ -1,6 +1,6 @@
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.models.enums import UserRole
 
@@ -36,6 +36,28 @@ class DashboardNoteCreate(BaseModel):
     site_id: int | None = None
     employee_id: int | None = None
     shared_with_user_id: int | None = None
+
+
+class MobileNoteRead(BaseModel):
+    id: str
+    text: str
+    sender: str
+    assigned_at: datetime
+    due_date: date | None
+    site_name: str | None
+    site_number: str | None
+    completed: bool
+    unread: bool
+
+    @field_validator("assigned_at")
+    @classmethod
+    def assigned_at_with_timezone(cls, value: datetime) -> datetime:
+        # SQLite drops the offset of the UTC assignment timestamp.
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+
+class MobileNotesReadRequest(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=500)
 
 
 class DashboardNoteUpdate(BaseModel):

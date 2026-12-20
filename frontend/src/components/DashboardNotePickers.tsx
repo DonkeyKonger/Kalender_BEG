@@ -162,21 +162,31 @@ export function DashboardNoteEmployeeSelect({
     ];
   }, [error, historicalEmployee, loading, people]);
 
+  const selected = people.find((person) => String(person.id) === value);
   return (
-    <DashboardNotePicker
-      emptyText="Kein Mitarbeiter gefunden"
-      error={error}
-      errorText="Mitarbeiter konnten nicht geladen werden."
-      labelId={labelId}
-      listLabel="Monteur auswählen"
-      loading={loading}
-      loadingText="Mitarbeiter werden geladen..."
-      options={options}
-      searchLabel="Monteur suchen"
-      searchPlaceholder="Monteur suchen…"
-      value={value}
-      onChange={onChange}
-    />
+    <>
+      <DashboardNotePicker
+        emptyText="Kein Mitarbeiter gefunden"
+        error={error}
+        errorText="Mitarbeiter konnten nicht geladen werden."
+        labelId={labelId}
+        listLabel="Monteur auswählen"
+        loading={loading}
+        loadingText="Mitarbeiter werden geladen..."
+        options={options}
+        searchLabel="Monteur suchen"
+        searchPlaceholder="Monteur suchen…"
+        value={value}
+        onChange={onChange}
+      />
+      {selected && value !== String(historicalEmployee?.id) && (
+        <small className="dashboard-note-field-status" role="status">
+          {selected.user_roles?.includes("monteur")
+            ? "Der Monteur erhält die Notiz in der App."
+            : "Kein aktiver Monteurzugang. Die Notiz bleibt intern."}
+        </small>
+      )}
+    </>
   );
 }
 

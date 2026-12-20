@@ -1,0 +1,73 @@
+.mobile-home-overview-header { position: relative; }
+.mobile-home-overview-header:has(.mobile-inbox-trigger) h1 { padding-right: 32px; }
+
+.mobile-inbox-trigger {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  color: #24598b;
+  padding: 0;
+}
+
+.mobile-inbox-trigger > svg {
+  position: absolute;
+  top: 50%;
+  right: 14px;
+  transform: translateY(-30%);
+}
+
+.mobile-inbox-trigger:focus-visible { outline: 2px solid #315f91; outline-offset: 2px; }
+.mobile-inbox-trigger:active { background: rgb(36 89 139 / 5%); }
+
+.mobile-bottom-sheet.mobile-inbox-sheet {
+  width: min(calc(100% - 28px), 440px);
+  max-height: min(78dvh, 620px);
+  margin: auto auto max(14px, env(safe-area-inset-bottom, 0px));
+  grid-template-rows: auto minmax(0, 1fr);
+  color: #14243f;
+  gap: 8px;
+}
+
+.mobile-inbox-sheet:not([open]) { display: none; }
+.mobile-inbox-sheet::backdrop { background: rgb(15 23 42 / 45%); }
+.mobile-inbox-sheet .mobile-bottom-sheet-head { align-items: center; }
+
+.mobile-inbox-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  padding: 4px 0 6px 6px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.mobile-inbox-list p { margin: 0; }
+.mobile-inbox-list .mobile-site-note-bubble { padding: 12px 14px; }
+.mobile-inbox-sender {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 3px 14px;
+  color: #194879;
+  font-size: 0.8125rem;
+  margin-bottom: 5px;
+}
+
+.mobile-inbox-sender time { font-size: 0.6875rem; color: #516784; }
+.mobile-inbox-site { font-size: 0.75rem; font-weight: 650; margin-bottom: 6px; }
+.mobile-inbox-list .mobile-site-note-bubble small {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: #395a7f;
+  font-size: 0.75rem;
+  margin-top: 6px;
+}
+
+.mobile-inbox-list .is-completed { background: #f0f1f3; color: #59626f; }
+.mobile-inbox-list .is-completed :is(.mobile-inbox-sender, time, small) { color: inherit; }

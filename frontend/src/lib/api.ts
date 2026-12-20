@@ -2,6 +2,7 @@ import type { MeasurementGroup, SiteNotes, SiteNoteBlock, SiteNoteBlockUpdate } 
 import { projectThumbnailCache } from "./projectThumbnailCache";
 import type { Absence, AbsenceCreate, AbsenceUpdate, VacationCarryover, VacationCarryoverUpdate } from "../types/absence";
 import type { CurrentUser, LoginResponse } from "../types/auth";
+import type { MobileNote } from "../types/mobile";
 import type { PayrollRemarks } from "./payrollRemarks";
 import type { Customer, CustomerCreate, CustomerRemoveResponse, CustomerUpdate } from "../types/customer";
 import type { MicrosoftGraphBackfillProjectFoldersResponse, MicrosoftGraphConnectionTestResponse, MicrosoftGraphCreateTestFolderResponse } from "../types/admin";
@@ -2059,6 +2060,21 @@ export const api = {
       week_start: params.weekStart,
     });
     return requestBlob(`/exports/time-entries/weekly-worker-xlsx?${search.toString()}`);
+  },
+
+  async myNotes(): Promise<MobileNote[]> {
+    return request<MobileNote[]>("/me/notes", { cache: "no-store" });
+  },
+
+  async myUnreadNoteCount(): Promise<{ count: number }> {
+    return request<{ count: number }>("/me/notes/unread-count", { cache: "no-store" });
+  },
+
+  async markMyNotesRead(ids: string[]): Promise<{ count: number }> {
+    return request<{ count: number }>("/me/notes/read", {
+      method: "POST",
+      body: JSON.stringify({ ids }),
+    });
   },
 
   async myAssignments(params: { start: string; end: string }): Promise<MobileAssignmentsResponse> {

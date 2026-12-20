@@ -1,6 +1,6 @@
 from datetime import date
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import require_business_page
@@ -25,6 +25,7 @@ from app.services.dashboard_billing_service import DashboardBillingService
 from app.services.dashboard_message_service import DashboardMessageService
 from app.services.dashboard_service import DashboardService
 from app.services.measurement_service import MeasurementService
+from app.services.mobile_note_service import send_mobile_note_push
 from app.services.weather_service import WeatherService
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
@@ -96,10 +97,12 @@ def list_dashboard_notes(
 @router.post("/notes", response_model=DashboardNoteRead, status_code=status.HTTP_201_CREATED)
 def create_dashboard_note(
     payload: DashboardNoteCreate,
+    background_tasks: BackgroundTasks,
     user=Depends(CAN_READ_DASHBOARD_NOTES),
     db: Session = Depends(get_db),
 ) -> DashboardNoteRead:
-    note = DashboardNoteService(db).create_note(payload, user_id=user.id)
+    service = DashboardNoteService(db, schedule_push=lambda key: background_tasks.add_task(send_mobile_note_push, key))
+    note = service.create_note(payload, user_id=user.id)
     return DashboardNoteRead.model_validate(note)
 
 
@@ -144,10 +147,12 @@ def get_dashboard_note(
 def update_dashboard_note(
     note_id: int,
     payload: DashboardNoteUpdate,
+    background_tasks: BackgroundTasks,
     user=Depends(CAN_READ_DASHBOARD_NOTES),
     db: Session = Depends(get_db),
 ) -> DashboardNoteRead:
-    note = DashboardNoteService(db).update_note(note_id, payload, user_id=user.id)
+    service = DashboardNoteService(db, schedule_push=lambda key: background_tasks.add_task(send_mobile_note_push, key))
+    note = service.update_note(note_id, payload, user_id=user.id)
     return DashboardNoteRead.model_validate(note)
 
 

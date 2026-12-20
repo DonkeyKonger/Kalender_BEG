@@ -1,6 +1,6 @@
 from datetime import date, datetime
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, Integer, Text
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin
@@ -53,3 +53,19 @@ class DashboardNote(TimestampMixin, Base):
     created_by = relationship("User", foreign_keys=[created_by_user_id])
     shared_with = relationship("User", foreign_keys=[shared_with_user_id])
     deleted_by = relationship("User", foreign_keys=[deleted_by_user_id])
+
+
+class MobileNoteDelivery(Base):
+    """Only explicit new assignments enter the inbox. Older notes stay internal."""
+
+    __tablename__ = "mobile_note_deliveries"
+    __table_args__ = (
+        UniqueConstraint("note_id", "user_id", name="uq_mobile_note_recipient"),
+        Index("ix_mobile_note_inbox", "user_id", "read_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    note_id: Mapped[int] = mapped_column(ForeignKey("dashboard_notes.id", ondelete="CASCADE"))
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    assigned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

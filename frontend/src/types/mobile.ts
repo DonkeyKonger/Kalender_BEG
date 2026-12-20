@@ -49,6 +49,18 @@ export type MobileAssignment = {
   colleagues?: MobileAssignmentColleague[] | null;
 };
 
+export type MobileNote = {
+  id: string;
+  sender: string;
+  assigned_at: string;
+  site_name: string | null;
+  site_number: string | null;
+  text: string;
+  due_date: string | null;
+  completed: boolean;
+  unread: boolean;
+};
+
 export type MobileAssignmentsResponse = {
   start_date: string;
   end_date: string;

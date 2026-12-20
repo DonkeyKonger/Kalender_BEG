@@ -1464,6 +1464,7 @@ button:disabled {
 
 .matrix-notes-form-grid {
   display: grid;
+  align-items: start;
   grid-template-columns: minmax(150px, 0.55fr) minmax(260px, 1fr);
   gap: 8px;
 }
@@ -25937,6 +25938,7 @@ body.mobile-modal-scroll-locked {
 
 .dashboard-card-notes .dashboard-note-form-grid.dashboard-note-editor-fields {
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
   gap: 12px;
 }
 

@@ -5,7 +5,7 @@ from app.models.audit_log import AuditLog
 from app.models.base import Base
 from app.models.customer import Customer, CustomerContact
 from app.models.dashboard_message_dismissal import DashboardMessageDismissal
-from app.models.dashboard_note import DashboardNote
+from app.models.dashboard_note import DashboardNote, MobileNoteDelivery
 from app.models.extra_work_ticket import ExtraWorkTicket, ExtraWorkTicketEntry, ExtraWorkTicketPhoto
 from app.models.gps_point import GpsPoint
 from app.models.material_order import MaterialOrderDraft
@@ -71,6 +71,7 @@ __all__ = [
     "CustomerContact",
     "DashboardMessageDismissal",
     "DashboardNote",
+    "MobileNoteDelivery",
     "ExtraWorkTicket",
     "ExtraWorkTicketEntry",
     "ExtraWorkTicketPhoto",

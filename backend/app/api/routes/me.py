@@ -7,9 +7,11 @@ from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import require_calendar_user as get_current_user
+from app.api.dependencies import require_roles
 from app.core.database import get_db
-from app.models.enums import AbsenceType
+from app.models.enums import AbsenceType, UserRole
 from app.models.user import User
+from app.schemas.dashboard_note import MobileNoteRead, MobileNotesReadRequest
 from app.schemas.extra_work import (
     ExtraWorkCustomerSignatureCreate,
     ExtraWorkTicketCreate,
@@ -25,6 +27,7 @@ from app.schemas.extra_work import (
     ExtraWorkWorkerSignatureCreate,
 )
 from app.schemas.measurement import (
+    DashboardMessageCountRead,
     CustomerSignatureCreate,
     MeasurementAreaRowCreate,
     MeasurementAreaRowRead,
@@ -63,6 +66,7 @@ from app.schemas.site_note import MobileProjectNotes
 from app.services.mobile_personal_file_service import MobilePersonalFileService
 from app.services.tool_issue_report_service import ToolIssueReportService
 from app.services.push_notification_service import PushNotificationService
+from app.services.mobile_note_service import MobileNoteService
 from app.services.extra_work_service import ExtraWorkService
 from app.services.extra_work_pdf_service import ExtraWorkPdfService
 from app.services.extra_work_email_service import ExtraWorkEmailService
@@ -71,6 +75,34 @@ from app.services.time_entry_service import TimeEntryService
 
 router = APIRouter(prefix="/me", tags=["me"])
 logger = logging.getLogger(__name__)
+require_monteur = require_roles(UserRole.MONTEUR)
+
+
+@router.get("/notes", response_model=list[MobileNoteRead])
+def list_my_notes(
+    current_user: User = Depends(require_monteur),
+    db: Session = Depends(get_db),
+) -> list[MobileNoteRead]:
+    return MobileNoteService(db).list_notes(current_user.id)
+
+
+@router.get("/notes/unread-count", response_model=DashboardMessageCountRead)
+def count_my_unread_notes(
+    current_user: User = Depends(require_monteur),
+    db: Session = Depends(get_db),
+) -> DashboardMessageCountRead:
+    return DashboardMessageCountRead(count=MobileNoteService(db).count_unread(current_user.id))
+
+
+@router.post("/notes/read", response_model=DashboardMessageCountRead)
+def mark_my_notes_read(
+    payload: MobileNotesReadRequest,
+    current_user: User = Depends(require_monteur),
+    db: Session = Depends(get_db),
+) -> DashboardMessageCountRead:
+    service = MobileNoteService(db)
+    service.mark_read(current_user.id, payload.ids)
+    return DashboardMessageCountRead(count=service.count_unread(current_user.id))
 
 
 @router.get("/personal-file", response_model=MobilePersonalFileResponse)

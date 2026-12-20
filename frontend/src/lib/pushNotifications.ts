@@ -10,26 +10,48 @@ type PushNotificationAction = {
   };
 };
 
+export const MOBILE_NOTE_RECEIVED = "kb:mobile-note-received";
+export const PUSH_NOTIFICATIONS_ENABLED_KEY = "kb_mobile_push_notifications_enabled_v1";
+
 let initializedForUserId: number | null = null;
 let listenersAttached = false;
-let pushInitStarted = false;
+let registration: Promise<boolean> | null = null;
+let registrationUserId: number | null = null;
 
 export function canUsePushNotifications(): boolean {
   return Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android";
 }
 
+export function readPushNotificationPreference(): boolean {
+  try {
+    return canUsePushNotifications() && localStorage.getItem(PUSH_NOTIFICATIONS_ENABLED_KEY) !== "false";
+  } catch {
+    return false;
+  }
+}
+
+export async function stopPushNotifications(): Promise<void> {
+  registrationUserId = null;
+  initializedForUserId = null;
+  if (canUsePushNotifications()) await PushNotifications.unregister();
+}
+
+export async function hasPushPermission(): Promise<boolean> {
+  return canUsePushNotifications() && (await PushNotifications.checkPermissions()).receive === "granted";
+}
+
 export async function initializePushNotifications(currentUser: CurrentUser): Promise<boolean> {
+  if (registrationUserId === currentUser.id && registration) return registration;
+  registrationUserId = currentUser.id;
+  registration = register(currentUser).finally(() => {
+    if (registrationUserId === currentUser.id) registration = null;
+  });
+  return registration;
+}
+
+async function register(currentUser: CurrentUser): Promise<boolean> {
   const platform = Capacitor.getPlatform();
   const isNativePlatform = Capacitor.isNativePlatform();
-
-  if (pushInitStarted) {
-    console.info("[Push] init skipped; already started", {
-      userId: currentUser.id,
-      initializedForUserId,
-      platform,
-    });
-    return initializedForUserId === currentUser.id;
-  }
 
   console.info("[Push] init entered", {
     userId: currentUser.id,
@@ -54,7 +76,6 @@ export async function initializePushNotifications(currentUser: CurrentUser): Pro
   }
 
   console.info("[Push] native platform detected", { platform });
-  pushInitStarted = true;
 
   const pluginMethodsAvailable =
     typeof PushNotifications.addListener === "function" &&
@@ -72,6 +93,7 @@ export async function initializePushNotifications(currentUser: CurrentUser): Pro
     console.info("[Push] listener registration started");
     listenersAttached = true;
     await PushNotifications.addListener("registration", (token) => {
+      if (registrationUserId === null) return;
       console.info("[Push] registration token received", {
         apiBaseUrl: getApiBaseUrl(),
         platform: Capacitor.getPlatform(),
@@ -107,6 +129,11 @@ export async function initializePushNotifications(currentUser: CurrentUser): Pro
         error,
       });
     });
+    await PushNotifications.addListener("pushNotificationReceived", (notification) => {
+      if (notification.data?.type === "dashboard_note") {
+        window.dispatchEvent(new Event(MOBILE_NOTE_RECEIVED));
+      }
+    });
     await PushNotifications.addListener("pushNotificationActionPerformed", (action) => {
       handlePushNotificationAction(action);
     });
@@ -126,8 +153,10 @@ export async function initializePushNotifications(currentUser: CurrentUser): Pro
     });
     return false;
   }
+  if (registrationUserId !== currentUser.id) return false;
   console.info("[Push] PushNotifications.register() called");
   await PushNotifications.register();
+  if (registrationUserId !== currentUser.id) return false;
   initializedForUserId = currentUser.id;
   return true;
 }
@@ -141,9 +170,5 @@ function getErrorMessage(error: unknown): string {
 
 function handlePushNotificationAction(action: PushNotificationAction): void {
   const type = String(action.notification.data?.type ?? "");
-  if (type === "plan_update" || type === "measurement_reviewed") {
-    window.location.assign("/me/assignments");
-    return;
-  }
-  window.location.assign("/me/assignments");
+  window.location.assign(type === "dashboard_note" ? "/me/assignments?messages=1" : "/me/assignments");
 }

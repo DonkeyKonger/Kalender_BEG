@@ -11,7 +11,7 @@ import {
 import { api, ApiError } from "../lib/api";
 import { projectThumbnailCache } from "../lib/projectThumbnailCache";
 import { projectPdfOcrCache } from "../lib/projectPdfOcrCache";
-import { canUsePushNotifications, initializePushNotifications } from "../lib/pushNotifications";
+import { canUsePushNotifications, initializePushNotifications, readPushNotificationPreference, stopPushNotifications } from "../lib/pushNotifications";
 import type { CurrentUser } from "../types/auth";
 
 type AuthStatus = "loading" | "authenticated" | "anonymous";
@@ -61,6 +61,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (status !== "authenticated" || !user || user.role === "warehouse" || !canUsePushNotifications()) {
       return;
     }
+    if (!readPushNotificationPreference()) {
+      void stopPushNotifications().catch((error) => console.warn("Push registration cleanup failed", error));
+      return;
+    }
     void initializePushNotifications(user).catch((pushError) => {
       console.warn("Push notification initialization after auth failed", pushError);
     });
@@ -85,6 +89,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     try {
+      await stopPushNotifications().catch((error) => console.warn("Push registration cleanup failed", error));
       await api.logout();
     } finally {
       localStorage.removeItem("kb_access_token");

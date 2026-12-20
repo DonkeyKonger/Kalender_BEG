@@ -18,12 +18,20 @@ import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
 import { MobileBackButton } from "../components/MobileBackButton";
 import { MobileAssignmentTeamSheet } from "../components/MobileAssignmentTeamSheet";
+import { MobileNoteInbox } from "../components/MobileNoteInbox";
 import { SiteStatusBadge } from "../components/StatusBadge";
 import { ApiError, api } from "../lib/api";
 import { buildMobileAssignmentHistoryWeeks } from "../lib/mobileAssignmentHistory";
 import { formatAssignmentColleagues } from "../lib/mobileAssignmentColleagues";
 import { useMobileScrollReset } from "../lib/mobileScroll";
-import { canUsePushNotifications, initializePushNotifications } from "../lib/pushNotifications";
+import {
+  canUsePushNotifications,
+  hasPushPermission,
+  initializePushNotifications,
+  PUSH_NOTIFICATIONS_ENABLED_KEY,
+  readPushNotificationPreference,
+  stopPushNotifications,
+} from "../lib/pushNotifications";
 import { useMobileModalStack } from "../lib/useMobileModalStack";
 import type {
   MobileAssignment,
@@ -34,7 +42,6 @@ import type {
 } from "../types/mobile";
 
 const CACHE_KEY_PREFIX = "kb_mobile_assignments_cache_v3";
-const PUSH_NOTIFICATIONS_ENABLED_KEY = "kb_mobile_push_notifications_enabled_v1";
 const MOBILE_HOME_TIMELINE_ITEMS_PER_PAGE = 2;
 
 type CachePayload = {
@@ -172,13 +179,15 @@ export function MyAssignmentsPage() {
   }, [activeScreen, loadAssignmentSites]);
 
   useEffect(() => {
-    if (!isPushNotificationsEnabled || status !== "authenticated" || !user) {
-      return;
-    }
-    void initializePushNotifications(user).catch((pushError) => {
-      console.warn("Push notification initialization failed", pushError);
+    if (activeScreen !== "settings" || !readPushNotificationPreference()) return;
+    let active = true;
+    void hasPushPermission().then((allowed) => {
+      if (active) setIsPushNotificationsEnabled(allowed);
+    }).catch(() => {
+      if (active) setIsPushNotificationsEnabled(false);
     });
-  }, [isPushNotificationsEnabled, status, user]);
+    return () => { active = false; };
+  }, [activeScreen]);
 
   async function handlePushNotificationsToggle(nextEnabled: boolean): Promise<void> {
     if (isTogglingPushNotifications) {
@@ -193,6 +202,7 @@ export function MyAssignmentsPage() {
 
     try {
       if (!nextEnabled) {
+        await stopPushNotifications();
         setPushNotificationMessage("Benachrichtigungen für dieses Gerät ausgeschaltet.");
         return;
       }
@@ -216,10 +226,10 @@ export function MyAssignmentsPage() {
       setPushNotificationMessageTone("info");
     } catch (pushError) {
       console.warn("Push notification toggle failed", pushError);
-      setPushNotificationMessage("Benachrichtigungen konnten nicht aktiviert werden.");
+      setPushNotificationMessage("Benachrichtigungen konnten nicht umgestellt werden.");
       setPushNotificationMessageTone("error");
-      setIsPushNotificationsEnabled(false);
-      writePushNotificationPreference(false);
+      setIsPushNotificationsEnabled(!nextEnabled);
+      writePushNotificationPreference(!nextEnabled);
     } finally {
       setIsTogglingPushNotifications(false);
     }
@@ -454,7 +464,7 @@ export function MyAssignmentsPage() {
               </label>
             </div>
             <p className="mobile-location-settings-text">
-              Hinweise zu geänderten Einsätzen und geprüften Aufmaßen erhalten.
+              Hinweise zu neuen Nachrichten, geänderten Einsätzen und geprüften Aufmaßen erhalten.
             </p>
             {!canUseAppPushNotifications ? <p className="cache-note mobile-settings-status">Benachrichtigungen sind nur in der Android-App verfügbar.</p> : null}
             {pushNotificationMessage ? (
@@ -520,6 +530,7 @@ export function MyAssignmentsPage() {
           </div>
         </div>
 
+        {user?.role === "monteur" && <MobileNoteInbox key={user.id} />}
       </header>
 
       {error && <p className={isFromCache ? "form-info" : "form-error"}>{error}</p>}
@@ -651,14 +662,6 @@ export function MyAssignmentsPage() {
       ) : null}
     </section>
   );
-}
-
-function readPushNotificationPreference(): boolean {
-  try {
-    return localStorage.getItem(PUSH_NOTIFICATIONS_ENABLED_KEY) === "true";
-  } catch {
-    return false;
-  }
 }
 
 function writePushNotificationPreference(isEnabled: boolean): void {

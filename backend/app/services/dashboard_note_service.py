@@ -1,4 +1,5 @@
 import re
+from collections.abc import Callable
 from datetime import datetime, timezone
 
 from fastapi import HTTPException, status
@@ -12,12 +13,14 @@ from app.models.site import Site
 from app.models.user import User
 from app.repositories.site_repository import SiteRepository
 from app.schemas.dashboard_note import DashboardNoteCreate, DashboardNoteUpdate
+from app.services.mobile_note_service import MobileNoteService
 from app.services.person_service import PersonService
 
 
 class DashboardNoteService:
-    def __init__(self, db: Session) -> None:
+    def __init__(self, db: Session, *, schedule_push: Callable[[str], None] | None = None) -> None:
         self.db = db
+        self.schedule_push = schedule_push
         self.people = PersonService(db)
         self.sites = SiteRepository(db)
 
@@ -136,12 +139,20 @@ class DashboardNoteService:
             values["shared_at"] = datetime.now(timezone.utc)
         note = DashboardNote(**values, created_by_user_id=user_id)
         self.db.add(note)
-        self.db.commit()
-        self.db.refresh(note)
+        self._commit_note(note, employee_changed=note.employee_id is not None)
         return self._get_visible_note(note.id, user_id=user_id) or note
 
+    def _commit_note(self, note: DashboardNote, *, employee_changed: bool) -> None:
+        deliveries = MobileNoteService(self.db).assign(note) if employee_changed else []
+        self.db.commit()
+        if self.schedule_push:
+            for delivery_id in deliveries:
+                self.schedule_push(delivery_id)
+        self.db.refresh(note)
+
     def update_note(self, note_id: int, payload: DashboardNoteUpdate, *, user_id: int) -> DashboardNote:
-        note = self._get_visible_note(note_id, user_id=user_id)
+        # Serialize reassignment by two editors before comparing the recipient.
+        note = self._get_visible_note(note_id, user_id=user_id, for_update=True)
         if note is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Notiz nicht gefunden.")
 
@@ -163,6 +174,7 @@ class DashboardNoteService:
                 owner_user_id=note.created_by_user_id,
             )
         completed_changed = "completed" in values and values["completed"] != note.completed
+        employee_changed = "employee_id" in values and values["employee_id"] != note.employee_id
         shared_user_changed = (
             share_value_provided
             and values.get("shared_with_user_id") != note.shared_with_user_id
@@ -184,8 +196,7 @@ class DashboardNoteService:
                 else None
             )
 
-        self.db.commit()
-        self.db.refresh(note)
+        self._commit_note(note, employee_changed=employee_changed)
         return self._get_visible_note(note.id, user_id=user_id) or note
 
     def delete_note(self, note_id: int, user_id: int) -> None:
@@ -201,8 +212,10 @@ class DashboardNoteService:
         note.deleted_by_user_id = user_id
         self.db.commit()
 
-    def _get_visible_note(self, note_id: int, *, user_id: int) -> DashboardNote | None:
-        return self.db.scalar(
+    def _get_visible_note(
+        self, note_id: int, *, user_id: int, for_update: bool = False,
+    ) -> DashboardNote | None:
+        statement = (
             select(DashboardNote)
             .options(*dashboard_note_load_options())
             .where(
@@ -214,6 +227,9 @@ class DashboardNoteService:
                 DashboardNote.deleted_at.is_(None),
             )
         )
+        if for_update:
+            statement = statement.with_for_update().execution_options(populate_existing=True)
+        return self.db.scalar(statement)
 
     def _ensure_share_user(
         self,
