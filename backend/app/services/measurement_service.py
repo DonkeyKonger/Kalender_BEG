@@ -300,17 +300,13 @@ class MeasurementService:
             ).all()
         )
         active_base_id = self._get_active_measurement_base_id(assignment.site_id)
-        customer_email_statuses = self._latest_customer_email_statuses(
-            entity_type="measurement_batch",
-            action="measurement.email_sent",
-            entity_ids=[batch.id for batch in batches],
-        )
+        customer_email_statuses = self._latest_customer_email_statuses([batch.id for batch in batches])
         photo_counts = self._photo_counts_by_batch_id(batch_ids=[batch.id for batch in batches])
         return [
             self._build_mobile_batch(
                 batch,
                 active_base_id=active_base_id,
-                customer_email_status=customer_email_statuses.get(batch.id),
+                customer_email_statuses=customer_email_statuses,
                 current_user=current_user,
                 photo_count=photo_counts.get(batch.id, 0),
             )
@@ -1445,11 +1441,7 @@ class MeasurementService:
         batches = [batch for batch, _, _ in batch_rows]
         if not batches:
             return []
-        customer_email_statuses = self._latest_customer_email_statuses(
-            entity_type="measurement_batch",
-            action="measurement.email_sent",
-            entity_ids=[batch.id for batch in batches],
-        )
+        customer_email_statuses = self._latest_customer_email_statuses([batch.id for batch in batches])
         photo_counts = self._photo_counts_by_batch_id(batch_ids=[batch.id for batch in batches])
         calculation_lookup = self._measurement_calculation_lookup(site_id)
         from app.services.measurement_group_service import groups_for_overview
@@ -1458,7 +1450,7 @@ class MeasurementService:
             self._build_mobile_batch(
                 batch,
                 active_base_id=active_base_id,
-                customer_email_status=customer_email_statuses.get(batch.id),
+                customer_email_statuses=customer_email_statuses,
                 photo_count=photo_counts.get(batch.id, 0),
                 calculation_lookup=calculation_lookup,
                 snapshot_presence=(has_original, has_signed),
@@ -3069,12 +3061,17 @@ class MeasurementService:
         self,
         batch: SiteMeasurementBatch,
         active_base_id: int | None = None,
-        customer_email_status: CustomerEmailStatus | None = None,
+        customer_email_statuses: dict[int, CustomerEmailStatus] | None = None,
         current_user: User | None = None,
         photo_count: int | None = None,
         calculation_lookup: tuple[dict[int, Decimal], dict[str, Decimal]] | None = None,
         snapshot_presence: tuple[bool, bool] | None = None,
     ) -> MobileMeasurementBatchRead:
+        # Single-record updates replace the overview row. An empty preloaded
+        # mapping already means no delivery was recorded for the listed batches.
+        if customer_email_statuses is None:
+            customer_email_statuses = self._latest_customer_email_statuses([batch.id])
+        customer_email_status = customer_email_statuses.get(batch.id)
         visible_entries = [
             entry
             for entry in _current_measurement_entries(list(batch.entries))
@@ -3216,28 +3213,22 @@ class MeasurementService:
             )
         ) or 0
 
-    def _latest_customer_email_statuses(
-        self,
-        *,
-        entity_type: str,
-        action: str,
-        entity_ids: list[int],
-    ) -> dict[int, CustomerEmailStatus]:
-        if not entity_ids:
+    def _latest_customer_email_statuses(self, batch_ids: list[int]) -> dict[int, CustomerEmailStatus]:
+        if not batch_ids:
             return {}
-        logs = list(
-            self.db.scalars(
-                select(AuditLog)
-                .where(
-                    AuditLog.action == action,
-                    AuditLog.entity_type == entity_type,
-                    AuditLog.entity_id.in_(entity_ids),
-                )
-                .order_by(AuditLog.entity_id, AuditLog.created_at.desc(), AuditLog.id.desc())
+        query = (
+            select(AuditLog.entity_id, AuditLog.created_at, AuditLog.new_value_json)
+            .where(
+                AuditLog.action == "measurement.email_sent",
+                AuditLog.entity_type == "measurement_batch",
+                AuditLog.entity_id.in_(batch_ids),
             )
+            .order_by(AuditLog.entity_id, AuditLog.created_at.desc(), AuditLog.id.desc())
         )
+        if len(batch_ids) == 1:
+            query = query.limit(1)
         statuses: dict[int, CustomerEmailStatus] = {}
-        for log in logs:
+        for log in self.db.execute(query):
             if log.entity_id is None or log.entity_id in statuses:
                 continue
             payload = log.new_value_json or {}
