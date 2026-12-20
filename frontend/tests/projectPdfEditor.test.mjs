@@ -171,6 +171,23 @@ test("Drucken sits beside Speichern and is available for clean files, drafts and
   assert.equal(prints, 3);
 });
 
+test("the PDF save menu keeps the two short labels and their distinct save actions", () => {
+  const saves = [];
+  for (const dirty of [false, true]) {
+    const menu = elements(PdfToolbar({
+      tool: "select", mode: "select", prefs: annotations.defaults, ready: true, dirty,
+      onSave: flatten => saves.push(flatten),
+    })).find(node => node.props.name === "save-menu");
+    const buttons = elements(menu).filter(node => node.type === "button");
+    assert.deepEqual(buttons.map(button => button.props.children.filter(child => typeof child === "string").join("")),
+      ["Speichern", "Sicherheitskopie Speichern"]);
+    assert.equal(buttons[0].props.disabled, !dirty);
+    assert.ok(!buttons[1].props.disabled);
+    for (const button of buttons) if (!button.props.disabled) button.props.onClick();
+  }
+  assert.deepEqual(saves, [true, false, true]);
+});
+
 test("the browser requests only the active site's selected folder, including arbitrary nesting", async t => {
   const signal = new AbortController().signal;
   const calls = [];

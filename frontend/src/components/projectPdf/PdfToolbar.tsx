@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  ArrowLeft, ArrowUpRight, Bold, Check, ChevronDown, Circle, Eraser, ExternalLink, FileText, Hand,
+  ArrowLeft, ArrowUpRight, Bold, Check, ChevronDown, Circle, Copy, Eraser, ExternalLink, Hand,
   FolderOpen, Highlighter, History, Italic, LoaderCircle, MessageSquare, Minus, MousePointer2,
   PaintBucket, PanelLeft, Pencil, Printer, Redo2, Ruler, Save, ScanText, Slash, Square, Type, Underline, Undo2, X,
 } from "lucide-react";
@@ -146,12 +146,14 @@ export function PdfToolbar(p: Props) {
         <button type="button" disabled={!p.ready || !p.dirty || p.busy || p.preview} onClick={() => p.onSave(false)}>
           {p.busy && !p.printing && !p.openingWindow ? <LoaderCircle className="pp-spin" /> : <Save />}Speichern
         </button>
-        <Popover name="save-menu" label="Speicheroptionen" content={null} align="right" disabled={!p.ready || p.busy || p.preview}>
-          <button type="button" disabled={!p.dirty} onClick={() => p.onSave(false)}>
-            <Save /><span>Speichern<small>Original aktualisieren · Anmerkungen bleiben bearbeitbar</small></span>
+        <Popover name="save-menu" label="Speicheroptionen" title="" content={null} align="right" disabled={!p.ready || p.busy || p.preview}>
+          <button type="button" disabled={!p.dirty} onClick={() => p.onSave(false)}
+            aria-description="Original aktualisieren. Anmerkungen bleiben bearbeitbar.">
+            <Save aria-hidden="true" />Speichern
           </button>
-          <button type="button" onClick={() => p.onSave(true)}>
-            <FileText /><span>Als unveränderliche PDF speichern<small>Kopie im selben Ordner · Anmerkungen fest einbetten</small></span>
+          <button type="button" onClick={() => p.onSave(true)}
+            aria-description="Kopie im selben Ordner mit fest eingebetteten Anmerkungen speichern.">
+            <Copy aria-hidden="true" />Sicherheitskopie Speichern
           </button>
         </Popover>
       </div>
