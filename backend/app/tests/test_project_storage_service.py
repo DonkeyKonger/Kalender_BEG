@@ -158,9 +158,10 @@ class FakeGraphClient:
                 "name": "Drive Root",
                 "folder": {},
             }
-        if path.startswith("/drives/drive-1/items/") and path.endswith(
-            "/children?$select=id,name,webUrl,folder,parentReference"
-        ):
+        if path.startswith("/drives/drive-1/items/") and path.endswith((
+            "/children?$select=id,name,webUrl,folder,parentReference",
+            "/children?$select=id,name,webUrl,folder,parentReference,remoteItem",
+        )):
             return {"value": []}
         if path.startswith("/drives/drive-1/items/") and path.endswith(
             "/children?$select=id,name,webUrl,size,createdDateTime,lastModifiedDateTime,file,folder"
@@ -312,9 +313,10 @@ def test_create_test_project_folder_creates_root_standard_and_extra_work_subfold
 
     assert result["created"] is True
     assert result["root_folder"]["name"].startswith("_TEST_Kalender_Graph_Integration_")
-    assert len(result["subfolders"]) == 13
+    assert len(result["subfolders"]) == 14
     assert result["subfolders"][0]["name"] == "01_Angebote"
-    assert result["subfolders"][-1]["name"] == "13_Mails"
+    assert result["subfolders"][10]["name"] == "11_Nachunternehmer"
+    assert result["subfolders"][-1]["name"] == "14_Mails"
     assert [item["name"] for item in result["nested_subfolders"]] == [
         "1. Nachtragsangebote", "1. Zusatzaufträge", "2. Kilopositionen",
         "3. Lieferscheine", "1. Zeitenlisten",
@@ -324,7 +326,7 @@ def test_create_test_project_folder_creates_root_standard_and_extra_work_subfold
         parent_id = roots[item["parent_folder_key"]]["id"]
         assert path == f"/drives/drive-1/items/{parent_id}/children"
         assert payload["name"] == item["name"]
-    assert len(graph.posts) == 19
+    assert len(graph.posts) == 20
     assert "super-secret-value" not in str(result)
 
 
@@ -437,8 +439,11 @@ def test_new_project_structure_creates_ordered_roots_and_children_in_correct_par
     assert [item["name"] for item in result["subfolders"]] == [
         "01_Angebote", "02_Aufträge", "03_Leistungsverzeichnis", "04_Terminplan",
         "05_Rechnungen", "06_Aufmaß", "07_Dokumentation", "08_Zeichnungen",
-        "09_Lieferantenbestellungen", "10_Fremdangebote", "11_Lagerbestellungen",
-        "12_Fotos", "13_Mails",
+        "09_Lieferantenbestellungen", "10_Fremdangebote", "11_Nachunternehmer",
+        "12_Lagerbestellungen", "13_Fotos", "14_Mails",
+    ]
+    assert [payload["name"] for _, payload in graph.posts[-19:-5]] == [
+        item["name"] for item in result["subfolders"]
     ]
     assert [
         (item["parent_folder_key"], item["folder_key"], item["name"])

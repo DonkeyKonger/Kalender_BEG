@@ -61,12 +61,19 @@ def test_default_project_folders_are_created_once():
     assert stored_count == 15
 
 
-def test_current_project_folder_structure_has_thirteen_versioned_roots_and_children():
+def test_current_project_folder_structure_has_fourteen_roots_and_preserves_standard_children():
     db = db_session()
     site = create_site(db, folder_structure_version=CURRENT_PROJECT_FOLDER_STRUCTURE_VERSION)
 
     folders = ProjectFolderService(db).create_default_project_folders_for_site(site.id)
 
+    assert [folder.sort_order for folder in folders] == list(range(1, 15))
+    assert [(folder.name, folder.folder_key) for folder in folders[10:]] == [
+        ("Nachunternehmer", "nachunternehmer"),
+        ("Lagerbestellungen", "lagerbestellungen"),
+        ("Fotos", "fotos"),
+        ("Mails", "mails"),
+    ]
     assert [(folder.sort_order, folder.name, folder.folder_key) for folder in folders] == [
         (template["sort_order"], template["name"], template["folder_key"])
         for template in get_project_folder_templates(CURRENT_PROJECT_FOLDER_STRUCTURE_VERSION)
@@ -123,7 +130,7 @@ def test_default_project_folders_normalize_legacy_auftraege_name():
     assert legacy_folder.name == "Aufträge"
 
 
-@pytest.mark.parametrize("version, expected_root_count", [(1, 15), (2, 13)])
+@pytest.mark.parametrize("version, expected_root_count", [(1, 15), (2, 14)])
 def test_project_folder_visibility_by_role(version, expected_root_count):
     db = db_session()
     site = create_site(db, folder_structure_version=version)

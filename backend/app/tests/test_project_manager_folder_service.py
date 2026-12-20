@@ -8,7 +8,9 @@ from sqlalchemy.orm import Session
 from app.models import Base, AuditLog, Person, ProjectFolder, ProjectManagerFolder, Site
 from app.schemas.person import PersonUpdate
 from app.schemas.site import SiteCreate, SiteUpdate
+from app.scripts.sync_subcontractor_folders import sync_pending_folders
 from app.services.person_service import PersonService
+from app.services.project_folder_service import ProjectFolderService
 from app.services.project_manager_folder_service import sync_manager_rename
 from app.services.project_storage_service import ProjectStorageService
 from app.services.microsoft_graph_client import MicrosoftGraphRequestError
@@ -214,7 +216,7 @@ def test_create_site_with_legacy_manager_folders_and_retry_keeps_one_project(env
     assert graph.items[folder_id]["parentReference"]["id"] == "current"
     assert len(db.scalars(select(ProjectFolder).where(
         ProjectFolder.site_id == site.id, ProjectFolder.external_item_id.is_not(None),
-    )).all()) == 13
+    )).all()) == 14
     post_count = len(graph.posts)
     service.update_site(site.id, SiteUpdate(name="Neubau"), user_id=None)
     assert site.project_folder_structure_version == 2
@@ -222,6 +224,124 @@ def test_create_site_with_legacy_manager_folders_and_retry_keeps_one_project(env
     assert len(graph.posts) == post_count
     assert graph.items["old-site"]["parentReference"]["id"] == "old"
     assert graph.patches == []
+
+
+def test_repeat_sync_renumbers_existing_v2_folders_and_preserves_bindings(env, monkeypatch):
+    db, person, graph, storage = env
+    monkeypatch.setattr(storage, "_ensure_material_order_template", lambda folder_id: None)
+    graph.folder("ce", "CE")
+    graph.folder("site", "8048_Bestand", "ce")
+    graph.folder("orders", "11_Lagerbestellungen", "site")
+    graph.folder("photos", "12_Fotos", "site")
+    graph.folder("mail", "13_Mails", "site")
+    site = Site(name="Bestand", site_number="8048", project_manager_person_id=person.id,
+                project_folder_id="site", project_folder_structure_version=2)
+    db.add(site)
+    db.flush()
+    service = SiteService(db, project_storage=storage)
+    assert service.backfill_project_folders()["created_count"] == 1
+    assert [payload["name"] for _, payload in graph.patches] == ["12_Lagerbestellungen", "13_Fotos", "14_Mails"]
+    assert sum(payload["name"] == "11_Nachunternehmer" for _, payload in graph.posts) == 1
+    graph.posts.clear()
+    graph.patches.clear()
+    assert service.backfill_project_folders()["created_count"] == 1
+    assert graph.posts == graph.patches == []
+    assert site.project_folder_structure_version == 2
+    assert len(site.project_folders) == 14
+    assert {f.folder_key: (f.sort_order, f.external_item_id) for f in site.project_folders if f.sort_order >= 12} == {
+        "lagerbestellungen": (12, "orders"), "fotos": (13, "photos"), "mails": (14, "mail"),
+    }
+
+
+@pytest.fixture
+def pending_site(env):
+    db, person, graph, storage = env
+    site = Site(name="Bestand", project_folder_id="site", project_folder_structure_version=2)
+    db.add(site)
+    db.flush()
+    graph.folder("site", "8048_Bestand")
+    folders = ProjectFolderService(db).create_default_project_folders_for_site(site.id)
+    for folder in folders[11:]:
+        name = f"{folder.sort_order - 1}_{folder.name}"
+        graph.folder(folder.folder_key, name, "site")
+        folder.external_drive_id = "drive"
+        folder.external_item_id = folder.folder_key
+        folder.external_web_url = f"https://example.invalid/{name}"
+    folders[12].monteur_visibility_override = False
+    db.commit()
+    return site
+
+
+def test_pending_site_upgrade_only_touches_numbered_folders_and_recovers_after_interruption(
+    env, pending_site, monkeypatch,
+):
+    from app.models.site_measurement_item import SiteMeasurementBatchPhoto
+
+    db, person, graph, storage = env
+    photo = SiteMeasurementBatchPhoto(
+        site_id=pending_site.id, measurement_batch_id=1, external_drive_id="drive",
+        external_item_id="img", external_web_url="https://example.invalid/12_Fotos/img.jpg",
+        filename="img.jpg", content_type="image/jpeg",
+    )
+    db.add(photo)
+    db.commit()
+    patch = graph.patch
+
+    def rename(path, payload):
+        assert set(payload) == {"name"}
+        if payload["name"] == "14_Mails":
+            raise MicrosoftGraphRequestError(503, "unavailable")
+        item = patch(path, payload)
+        item["webUrl"] = f"https://example.invalid/{item['name']}"
+        graph.items[item["id"]].update(item)
+        return item
+
+    monkeypatch.setattr(graph, "patch", rename)
+    assert sync_pending_folders(db, storage) == 1
+    assert graph.items["fotos"]["name"] == "13_Fotos"
+    monkeypatch.setattr(graph, "patch", patch)
+    assert sync_pending_folders(db, storage) == 0
+    assert [payload["name"] for _, payload in graph.posts] == ["11_Nachunternehmer"]
+    assert len(graph.patches) == 3
+    folders = {f.folder_key: f for f in pending_site.project_folders}
+    assert folders["nachunternehmer"].external_item_id == "created-1"
+    assert folders["fotos"].external_item_id == "fotos"
+    assert folders["fotos"].monteur_visibility_override is False
+    assert photo.external_web_url == "https://example.invalid/13_Fotos/img.jpg"
+    graph.fail = True
+    assert sync_pending_folders(db, storage) == 0
+
+
+@pytest.mark.parametrize("reason", ["duplicate", "moved", "replaced", "drive", "shortcut", "file"])
+def test_pending_folder_upgrade_checks_all_bindings_before_writing(env, pending_site, reason):
+    db, person, graph, storage = env
+    if reason == "duplicate":
+        graph.folder("other", "14_Mails", "site")
+    elif reason == "moved":
+        graph.folder("mails", "13_Mails", "elsewhere")
+    elif reason == "replaced":
+        del graph.items["mails"]
+        graph.folder("other", "13_Mails", "site")
+    elif reason == "shortcut":
+        graph.items["mails"]["remoteItem"] = {"id": "other"}
+    elif reason == "file":
+        del graph.items["mails"]["folder"]
+    else:
+        storage.config.ms_project_drive_id = "other-drive"
+    assert sync_pending_folders(db, storage) == 1
+    assert graph.posts == graph.patches == []
+    assert next(f for f in pending_site.project_folders if f.folder_key == "mails").external_item_id == "mails"
+
+
+def test_disabled_and_legacy_sites_do_not_start_a_folder_upgrade(env, pending_site):
+    db, person, graph, storage = env
+    storage.config.ms_graph_create_project_folders_enabled = False
+    assert sync_pending_folders(db, storage) == 0
+    pending_site.project_folder_structure_version = 1
+    db.commit()
+    storage.config.ms_graph_create_project_folders_enabled = True
+    assert sync_pending_folders(db, storage) == 0
+    assert graph.posts == graph.patches == []
 
 
 def test_new_sites_after_repeated_manager_renames_reuse_the_same_container(env, monkeypatch):

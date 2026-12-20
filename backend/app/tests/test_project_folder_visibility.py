@@ -15,21 +15,23 @@ from app.services.project_folder_service import ProjectFolderService, role_can_a
 from app.tests.test_project_folder_service import create_site, db_session, user
 
 
-def test_grant_is_persistent_site_scoped_and_controls_direct_access():
+@pytest.mark.parametrize("version,key", [(1, "angebote"), (2, "nachunternehmer")])
+def test_grant_is_persistent_site_scoped_and_controls_direct_access(version, key):
     with db_session() as db:
-        first, second = create_site(db), create_site(db)
+        first = create_site(db, folder_structure_version=version)
+        second = create_site(db, folder_structure_version=version)
         service = ProjectFolderService(db)
         admin, monteur = user(UserRole.ADMIN), user(UserRole.MONTEUR)
-        folder = service.update_monteur_visibility(first.id, "angebote", True, admin)
+        folder = service.update_monteur_visibility(first.id, key, True, admin)
         folder_id = folder.id
         db.expire_all()
         service.create_default_project_folders_for_site(first.id)
         assert service.get_project_folder(folder_id, monteur).monteur_visibility_override is True
-        assert service.get_project_folder_for_site_by_key(first.id, "angebote", monteur).id == folder_id
-        assert "angebote" in {f.folder_key for f in service.get_visible_project_folders_for_site(first.id, monteur)}
-        assert "angebote" not in {f.folder_key for f in service.get_visible_project_folders_for_site(second.id, monteur)}
+        assert service.get_project_folder_for_site_by_key(first.id, key, monteur).id == folder_id
+        assert key in {f.folder_key for f in service.get_visible_project_folders_for_site(first.id, monteur)}
+        assert key not in {f.folder_key for f in service.get_visible_project_folders_for_site(second.id, monteur)}
         with pytest.raises(HTTPException) as denied:
-            service.get_project_folder_for_site_by_key(second.id, "angebote", monteur)
+            service.get_project_folder_for_site_by_key(second.id, key, monteur)
         assert denied.value.status_code == 403
         audit = db.scalar(select(AuditLog))
         assert audit.entity_id == folder_id

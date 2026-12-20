@@ -39,6 +39,13 @@ PROJECT_FOLDER_NESTED_TEMPLATE_BY_KEY = {
 }
 
 
+SUBCONTRACTOR_FOLDER_KEY = "nachunternehmer"
+PREVIOUS_V2_FOLDER_NAMES = {
+    "lagerbestellungen": "11_Lagerbestellungen",
+    "fotos": "12_Fotos",
+    "mails": "13_Mails",
+}
+
 PROJECT_FOLDER_TEMPLATE_V2 = [
     {"sort_order": 1, "name": "Angebote", "folder_key": "angebote", "visible_for_roles": ["admin", "project_manager", "office"]},
     {"sort_order": 2, "name": "Aufträge", "folder_key": "auftraege", "visible_for_roles": ["admin", "project_manager", "office"]},
@@ -50,10 +57,18 @@ PROJECT_FOLDER_TEMPLATE_V2 = [
     {"sort_order": 8, "name": "Zeichnungen", "folder_key": "zeichnungen", "visible_for_roles": ["admin", "project_manager", "office", "monteur"]},
     {"sort_order": 9, "name": "Lieferantenbestellungen", "folder_key": "lieferantenbestellungen", "visible_for_roles": ["admin", "project_manager", "office"]},
     {"sort_order": 10, "name": "Fremdangebote", "folder_key": "fremdangebote", "visible_for_roles": ["admin", "project_manager", "office"]},
-    {"sort_order": 11, "name": "Lagerbestellungen", "folder_key": "lagerbestellungen", "visible_for_roles": ["admin", "project_manager", "office"]},
-    {"sort_order": 12, "name": "Fotos", "folder_key": "fotos", "visible_for_roles": ["admin", "project_manager", "office", "monteur"]},
-    {"sort_order": 13, "name": "Mails", "folder_key": "mails", "visible_for_roles": ["admin", "project_manager", "office"]},
+    {"sort_order": 11, "name": "Nachunternehmer", "folder_key": SUBCONTRACTOR_FOLDER_KEY, "visible_for_roles": ["admin", "project_manager", "office"]},
+    {"sort_order": 12, "name": "Lagerbestellungen", "folder_key": "lagerbestellungen", "visible_for_roles": ["admin", "project_manager", "office"]},
+    {"sort_order": 13, "name": "Fotos", "folder_key": "fotos", "visible_for_roles": ["admin", "project_manager", "office", "monteur"]},
+    {"sort_order": 14, "name": "Mails", "folder_key": "mails", "visible_for_roles": ["admin", "project_manager", "office"]},
 ]
+
+# Access follows the logical key, independent of the numbering in each version.
+PROJECT_FOLDER_ROLES_BY_KEY = {
+    folder["folder_key"]: folder["visible_for_roles"]
+    for template in (PROJECT_FOLDER_TEMPLATE, PROJECT_FOLDER_TEMPLATE_V2)
+    for folder in template
+}
 
 PROJECT_FOLDER_NESTED_TEMPLATE_V2 = [
     {"parent_folder_key": "angebote", "name": "1. Nachtragsangebote", "folder_key": "nachtragsangebote"},

@@ -10,9 +10,11 @@ from app.models.project_folder import ProjectFolder, ProjectFolderDocumentCaptio
 from app.models.site import Site
 from app.models.user import User
 from app.services.project_folder_template import (
-    PROJECT_FOLDER_TEMPLATE_BY_KEY,
+    PREVIOUS_V2_FOLDER_NAMES,
+    PROJECT_FOLDER_ROLES_BY_KEY,
     get_project_folder_templates,
 )
+from app.services.project_manager_folder_service import refresh_descendant_links
 
 FULL_ACCESS_ROLES = {UserRole.ADMIN, UserRole.PROJECT_MANAGER, UserRole.OFFICE}
 
@@ -30,8 +32,16 @@ class ProjectFolderService:
         existing_by_key = {folder.folder_key: folder for folder in existing}
         for template in templates:
             folder = existing_by_key.get(template["folder_key"])
-            if folder is not None and folder.name != template["name"]:
+            if folder is None:
+                continue
+            if folder.name != template["name"]:
                 folder.name = template["name"]
+            if (
+                site.project_folder_structure_version == 2
+                and folder.folder_key in PREVIOUS_V2_FOLDER_NAMES
+                and folder.sort_order != template["sort_order"]
+            ):
+                folder.sort_order = template["sort_order"]
         created = []
         for template in templates:
             if template["folder_key"] in existing_by_key:
@@ -47,7 +57,7 @@ class ProjectFolderService:
             created.append(folder)
         if created or existing:
             self.db.flush()
-        return [*existing, *created]
+        return sorted([*existing, *created], key=lambda folder: folder.sort_order)
 
     def attach_external_subfolders_for_site(
         self,
@@ -68,6 +78,15 @@ class ProjectFolderService:
                 folder = folders_by_sort_order.get(sort_order)
             if folder is None:
                 continue
+            if (
+                folder.folder_key in PREVIOUS_V2_FOLDER_NAMES
+                and folder.site.project_folder_structure_version == 2
+                and folder.external_item_id
+                and folder.external_item_id == subfolder.get("id")
+                and folder.external_drive_id == drive_id
+                and folder.external_web_url != subfolder.get("web_url")
+            ):
+                refresh_descendant_links(self.db, folder.external_web_url, subfolder.get("web_url"))
             folder.external_provider = "sharepoint"
             folder.external_drive_id = drive_id
             folder.external_item_id = subfolder.get("id")
@@ -122,7 +141,7 @@ class ProjectFolderService:
         if current_user.role not in FULL_ACCESS_ROLES:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Keine Berechtigung zur Ordnerfreigabe.")
         folder = self.get_project_folder_for_site_by_key(site_id, folder_key, current_user)
-        if folder_key not in PROJECT_FOLDER_TEMPLATE_BY_KEY:
+        if folder_key not in PROJECT_FOLDER_ROLES_BY_KEY:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Projektordner nicht gefunden.")
         previous = role_can_access_project_folder(UserRole.MONTEUR, folder)
         folder.monteur_visibility_override = visible
@@ -213,9 +232,9 @@ def role_can_access_project_folder(role: UserRole, project_folder: ProjectFolder
         return False
     if role in FULL_ACCESS_ROLES:
         return True
-    template = PROJECT_FOLDER_TEMPLATE_BY_KEY.get(project_folder.folder_key)
-    if template is None:
+    roles = PROJECT_FOLDER_ROLES_BY_KEY.get(project_folder.folder_key)
+    if roles is None:
         return False
     if role == UserRole.MONTEUR and project_folder.monteur_visibility_override is not None:
         return project_folder.monteur_visibility_override
-    return role.value in template["visible_for_roles"]
+    return role.value in roles

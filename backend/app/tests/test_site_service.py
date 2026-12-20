@@ -314,7 +314,7 @@ def test_create_site_stores_created_project_folder_metadata():
     assert site.project_folder_web_url == "https://example.invalid/folder-1"
     stored_folders = db.scalars(select(ProjectFolder).where(ProjectFolder.site_id == site.id)).all()
     assert site.project_folder_structure_version == 2
-    assert len(stored_folders) == 13
+    assert len(stored_folders) == 14
     assert {folder.folder_key for folder in stored_folders}.isdisjoint(
         {"nachtragsangebote", "schriftverkehr"}
     )

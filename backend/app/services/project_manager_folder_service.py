@@ -115,7 +115,7 @@ def resolve_manager_folder(storage, db, *, person_id, parent_id, name, create=Tr
             current = storage._move_or_rename_folder(
                 item_id=current["id"], target_parent_item_id=parent_id, folder_name=name,
             )
-            _refresh_descendant_links(db, old_url, current.get("webUrl"))
+            refresh_descendant_links(db, old_url, current.get("webUrl"))
     elif create:
         current = storage._create_folder(parent_id, name)
     else:
@@ -129,7 +129,7 @@ def resolve_manager_folder(storage, db, *, person_id, parent_id, name, create=Tr
     return current
 
 
-def _refresh_descendant_links(db, old_url, new_url):
+def refresh_descendant_links(db, old_url, new_url):
     """Cached path URLs follow a renamed ancestor; item IDs remain untouched."""
     if not isinstance(old_url, str) or not isinstance(new_url, str) or not old_url or not new_url or old_url == new_url:
         return

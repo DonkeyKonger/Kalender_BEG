@@ -26,4 +26,9 @@ run_tool_import() {
 run_tool_import &
 echo "Werkzeugimport im Hintergrund gestartet; API-Start wird nicht blockiert."
 
+# Keep network activity out of Alembic and the API's startup path.
+(
+  python -m app.scripts.sync_subcontractor_folders || echo "Warnung: Projektordner-Abgleich unvollständig." >&2
+) &
+
 exec gunicorn -w 2 -k uvicorn.workers.UvicornWorker -b 0.0.0.0:8000 app.main:app

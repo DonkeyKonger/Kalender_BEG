@@ -13,8 +13,10 @@ from urllib.parse import quote, unquote
 
 from fastapi import HTTPException, status
 from PIL import Image, UnidentifiedImageError
+from sqlalchemy import select
 
 from app.core.config import settings
+from app.models.project_folder import ProjectFolder
 from app.services.microsoft_graph_client import (
     MicrosoftGraphClient,
     MicrosoftGraphConfigError,
@@ -23,6 +25,9 @@ from app.services.microsoft_graph_client import (
 from app.services.project_folder_template import (
     CURRENT_PROJECT_FOLDER_STRUCTURE_VERSION,
     LEGACY_PROJECT_FOLDER_STRUCTURE_VERSION,
+    PREVIOUS_V2_FOLDER_NAMES,
+    PROJECT_FOLDER_TEMPLATE_V2,
+    SUBCONTRACTOR_FOLDER_KEY,
     get_nested_project_folder_templates,
     get_project_folder_templates,
 )
@@ -279,9 +284,12 @@ class ProjectStorageService:
 
             subfolders = []
             top_level_folders: dict[str, dict[str, Any]] = {}
+            updated = {}
             for template in templates:
+                if folder_structure_version == 2 and template["folder_key"] == SUBCONTRACTOR_FOLDER_KEY:
+                    updated = self.ensure_v2_numbered_folders(site_id, root_folder_id)
                 subfolder_name = _project_subfolder_name(template)
-                created = self._ensure_folder(root_folder_id, subfolder_name)
+                created = updated.get(template["folder_key"]) or self._ensure_folder(root_folder_id, subfolder_name)
                 top_level_folders[str(template["folder_key"])] = created
                 subfolders.append(
                     {
@@ -324,6 +332,56 @@ class ProjectStorageService:
             "subfolders": subfolders,
             "nested_subfolders": nested_subfolders,
         }
+
+    def ensure_v2_numbered_folders(self, site_id: int, root_id: str) -> dict[str, dict[str, Any]]:
+        """Resolve roots 11–14 by identity before changing any of their SharePoint names."""
+        names = {
+            entry["folder_key"]: _project_subfolder_name(entry)
+            for entry in PROJECT_FOLDER_TEMPLATE_V2
+            if entry["folder_key"] in PREVIOUS_V2_FOLDER_NAMES or entry["folder_key"] == SUBCONTRACTOR_FOLDER_KEY
+        }
+        bindings = {}
+        if self.db is not None:
+            rows = self.db.scalars(select(ProjectFolder).where(
+                ProjectFolder.site_id == site_id, ProjectFolder.folder_key.in_(names)
+            ).order_by(ProjectFolder.id).with_for_update().execution_options(populate_existing=True))
+            bindings = {row.folder_key: row for row in rows}
+
+        collection = f"/drives/{self.config.ms_project_drive_id}/items/{quote(root_id, safe='')}/children"
+        children = list(self._iter_children(collection, "id,name,webUrl,folder,parentReference,remoteItem"))
+        resolved = {}
+        for key, name in names.items():
+            candidates = {name.casefold(), PREVIOUS_V2_FOLDER_NAMES.get(key, name).casefold()}
+            matches = [item for item in children if str(item.get("name")).casefold() in candidates]
+            if len(matches) > 1:
+                raise HTTPException(409, f"Mehrdeutige Zuordnung für {name}. Keine automatische Zusammenführung.")
+            item = matches[0] if matches else None
+            if item and (
+                not item.get("id") or not isinstance(item.get("folder"), dict) or item.get("remoteItem")
+                or _parent_reference_id(item) != root_id
+            ):
+                raise HTTPException(409, f"{name} ist kein direkter Projektordner.")
+            binding = bindings.get(key)
+            if binding and (
+                (binding.external_drive_id and binding.external_drive_id != self.config.ms_project_drive_id)
+                or (binding.external_item_id and (not item or binding.external_item_id != item["id"]))
+            ):
+                raise HTTPException(409, f"Verknüpfter Ordner für {name} fehlt oder wurde verschoben.")
+            if item:
+                resolved[key] = item
+
+        # A retry can find a mix of old and new names after a partial Graph failure.
+        for key, name in names.items():
+            item = resolved.get(key)
+            if not item:
+                resolved[key] = self._create_folder(root_id, name)
+            elif item["name"].casefold() != name.casefold():
+                renamed = self._move_or_rename_folder(item_id=item["id"], folder_name=name)
+                if renamed.get("id") != item["id"]:
+                    raise HTTPException(502, "SharePoint hat die Ordner-ID beim Umbenennen nicht bestätigt.")
+                resolved[key] = renamed
+            _folder_id_or_raise(resolved[key])
+        return resolved
 
     def upload_extra_work_archive_pdf(
         self,
@@ -1341,14 +1399,13 @@ class ProjectStorageService:
         self,
         *,
         item_id: str,
-        target_parent_item_id: str,
+        target_parent_item_id: str | None = None,
         folder_name: str,
     ) -> dict[str, Any]:
         encoded_item_id = quote(item_id, safe="")
-        payload = {
-            "name": folder_name,
-            "parentReference": {"id": target_parent_item_id},
-        }
+        payload: dict[str, Any] = {"name": folder_name}
+        if target_parent_item_id is not None:
+            payload["parentReference"] = {"id": target_parent_item_id}
         try:
             return self.graph_client.patch(
                 f"/drives/{self.config.ms_project_drive_id}/items/{encoded_item_id}",
