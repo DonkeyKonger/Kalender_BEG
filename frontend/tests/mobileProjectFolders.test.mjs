@@ -11,7 +11,8 @@ const panel=source.slice(source.indexOf('function MobileProjectFoldersPanel('),s
 const header=source.slice(source.indexOf('function MobileProjectFoldersHeader('),source.indexOf('function MobileExtraWorkTab('));
 const openFolderHandler=source.slice(source.indexOf('  async function handleOpenFolderItem('),source.indexOf('  async function handleOpenDocument('));
 const compiled=await build({stdin:{contents:`import React from 'react';import {renderToStaticMarkup} from 'react-dom/server';
-  import {ArrowLeft,FolderOpen,ChevronRight,Plus} from 'lucide-react';
+  import {ArrowLeft,Building2,ChevronRight,ExternalLink,Plus} from 'lucide-react';
+  import {MobileFolderIcon,MobileFolderContents} from './src/components/MobileFolderContents';
   const KiloPositionDialog=()=>null;
   export function tree(folders,counts,overrides={}){
     const state={0:folders,4:false,...overrides};
@@ -19,11 +20,10 @@ const compiled=await build({stdin:{contents:`import React from 'react';import {r
     const useAuth=()=>({user:{role:'monteur'}});const useRef=()=>({current:null});const useCallback=fn=>fn;const useEffect=()=>{};
     const useProjectFolderFileCounts=()=>counts;
     ${panel}
-    return {node:MobileProjectFoldersPanel({assignment:{id:27,site:{id:42,name:'Musterbau'}}}),updates};
+    return {node:MobileProjectFoldersPanel({assignment:{id:27,site:{id:42,name:'Musterbau',site_number:'9999'}},onBack:()=>{}}),updates};
   }
   ${header}
-  export const render=(folders,counts)=>renderToStaticMarkup(tree(folders,counts).node);
-  export const renderHeader=()=>renderToStaticMarkup(<MobileProjectFoldersHeader assignment={{site:{name:'Baustelle',site_number:'9999',customer:'Kunde'}}} onBack={()=>{}}/>);
+  export const render=(folders,counts,state)=>renderToStaticMarkup(tree(folders,counts,state).node);
   export function lifecycle(seedCount){
     let state={},effect;const listeners=new Map(),requests=[];
     let now=20000;const Date={now:()=>now};const timers=new Map();let timerId=0;
@@ -37,13 +37,14 @@ const compiled=await build({stdin:{contents:`import React from 'react';import {r
     useProjectFolderFileCounts(42,[{folder_key:'a',file_count:seedCount},{folder_key:'b'},{folder_key:'c'}]);const cleanup=effect();
     return {get state(){return state.counts;},listeners,requests,cleanup,timers,advance:()=>{now+=20000;}};
   }
-`,resolveDir:fileURLToPath(new URL('..',import.meta.url)),loader:'tsx'},bundle:true,write:false,format:'cjs',platform:'node',packages:'external',jsx:'automatic'});
+`,resolveDir:fileURLToPath(new URL('..',import.meta.url)),loader:'tsx'},bundle:true,write:false,format:'cjs',platform:'node',packages:'external',jsx:'automatic',define:{'import.meta.env':'{}'}});
 const module={exports:{}};
 new Function('require','module','exports',compiled.outputFiles[0].text)(createRequire(import.meta.url),module,module.exports);
 const navigationCompiled=await build({stdin:{contents:`
   export function navigationHarness(folderKey,load) {
     const state={calls:[],stack:[],errors:[],openErrors:[],loading:[],previewClears:0};
     const selectedFolder={folder_key:folderKey};
+    const childRequest={current:null};
     const assignment={site:{id:42}};
     const api={projectFolderItemChildren:(...args)=>{state.calls.push(args);return load(...args);}};
     const setFolderNavigationError=value=>state.errors.push(value);
@@ -53,7 +54,7 @@ const navigationCompiled=await build({stdin:{contents:`
     const setFolderStack=update=>{state.stack=typeof update==='function'?update(state.stack):update;};
     const readApiError=(_error,fallback)=>fallback;
     ${openFolderHandler}
-    return {state,open:handleOpenFolderItem};
+    return {state,open:handleOpenFolderItem,cancel:()=>childRequest.current.abort()};
   }
 `,loader:'tsx'},bundle:true,write:false,format:'cjs',platform:'node'});
 const navigationModule={exports:{}};
@@ -93,7 +94,8 @@ test('mobile opens every version-2 standard child through its owning root',async
   for(const [folderKey,itemId,name] of children){
     const h=navigationModule.exports.navigationHarness(folderKey,async()=>({items:[]}));
     await h.open({id:itemId,name,is_folder:true,standard_folder_key:itemId});
-    assert.deepEqual(h.state.calls,[[42,folderKey,itemId]]);
+    assert.deepEqual(h.state.calls.map(args=>args.slice(0,3)),[[42,folderKey,itemId]]);
+    assert.ok(h.state.calls[0][3] instanceof AbortSignal);
     assert.deepEqual(h.state.stack.map(level=>[level.itemId,level.name]),[[itemId,name]]);
     assert.equal(h.state.stack[0].standardFolderKey,itemId);
     assert.deepEqual(h.state.loading,[true,false]);
@@ -122,16 +124,18 @@ test('mobile kilo entry only appears in the direct standard child and inserts th
   assert.deepEqual(update([]),[]);
 });
 
-test('folder design uses the site-name back link and compact rows with exact file counts',()=>{
+test('folder overview has one back action, project context and exact file counts',()=>{
   const html=module.exports.render(folders,{a:0,b:123});
   assert.match(html,/mobile-folder-overview/);
   assert.match(html,/aria-label="0 Dateien einschließlich Unterordner"/);
   assert.match(html,/aria-label="123 Dateien einschließlich Unterordner"/);
   assert.equal((html.match(/mobile-folder-chevron/g)||[]).length,2);
   assert.match(html,/Terminplan/);
-  const heading=module.exports.renderHeader();
-  assert.match(heading,/Zurück zur Projektakte: Baustelle/);
-  assert.doesNotMatch(heading,/9999|Kunde|mobile-detail-summary/);
+  assert.match(html,/Zurück zur Projektakte/);
+  assert.equal((html.match(/mobile-folder-project-back/g)||[]).length,1);
+  assert.match(html,/<h1>Projektordner<\/h1>/);
+  assert.match(html,/9999 · Musterbau/);
+  assert.doesNotMatch(html,/mobile-detail-summary/);
   const result=module.exports.tree(folders,{});
   collect(result.node).find(n=>n.props?.className==='mobile-folder-card').props.onClick();
   assert.deepEqual(result.updates,[[1,folders[0]]]);
@@ -180,4 +184,65 @@ test('file changes during a pending request schedule another refresh instead of 
   f.requests[2].resolve({file_count:7});for(let i=0;i<5;i++)await Promise.resolve();
   assert.equal([...f.timers.values()][0].delay,0);
   f.cleanup();
+});
+
+test('folder header points to the immediate parent, including legacy numbers and custom subfolders',()=>{
+  const root={...folders[1],folder_key:'aufmass',external_web_url:'https://example.test'};
+  const level={name:'1. Montage',documents:{items:[]}};
+  const nested={name:'Ein sehr langer Unterordner',documents:{items:[]}};
+  for(const [stack,parent,title] of [
+    [[], 'Projektordner', '8. Aufmaß'],
+    [[level], '8. Aufmaß',level.name],
+    [[level,nested],level.name,nested.name],
+  ]){
+    const html=module.exports.render([],{}, {1:root,2:{items:[]},3:stack});
+    assert.equal((html.match(/mobile-folder-project-back/g)||[]).length,1);
+    assert.ok(html.includes('<span>'+parent+'</span>'));
+    assert.ok(html.includes('<h1>'+title+'</h1>'));
+    assert.doesNotMatch(html,/SharePoint|Kilopositionen erfassen/);
+    assert.match(html,/Noch keine Dateien/);
+  }
+});
+
+test('returning during subfolder loading discards a late response',async()=>{
+  let resolve;
+  const h=navigationModule.exports.navigationHarness('aufmass',()=>new Promise(done=>{resolve=done;}));
+  const pending=h.open({id:'stale',name:'Montage',is_folder:true});
+  h.cancel();
+  resolve({items:[]});
+  await pending;
+  assert.deepEqual(h.state.stack,[]);
+  assert.deepEqual(h.state.errors,[null]);
+});
+
+test('mobile contents group folders before files and preview only photos and drawings at every level',()=>{
+  const items=[
+    {id:'pdf',name:'Plan_EG.pdf',mime_type:'application/pdf',size:1024,last_modified_date_time:'2026-12-18T10:00:00Z'},
+    {id:'sub',name:'1. Montage',is_folder:true},
+    {id:'img',name:'Verteilung.jpg',file_extension:'JPG'},
+    {id:'file',name:'Materialliste.xlsx',file_extension:'xlsx'},
+    {id:'custom',name:'Schaltschrank',is_folder:true},
+  ];
+  for(const folder_key of ['fotos','zeichnungen','aufmass','dokumentation','terminplan']){
+    const root={name:'Beispiel',folder_key,sort_order:8};
+    for(const nested of [false,true]){
+      const stack=nested?[{name:'Bauabschnitt',documents:{items}}]:[];
+      const html=module.exports.render([],{}, {1:root,2:{items:nested?[]:items},3:stack});
+      assert.match(html,/Unterordner <small>2/);
+      assert.match(html,/Dateien <small>3/);
+      assert.ok(html.indexOf('Montage')<html.indexOf('Schaltschrank'));
+      assert.ok(html.indexOf('Schaltschrank')<html.indexOf('Plan_<wbr/>EG.pdf'));
+      assert.match(html,/18.12.2026 · 1.0 KB/);
+      assert.match(html,/Materialliste.xlsx/);
+      const previews=folder_key==='fotos'||folder_key==='zeichnungen';
+      assert.equal((html.match(/mobile-folder-preview-tile/g)||[]).length,previews?2:0);
+      assert.equal((html.match(/mobile-folder-card mobile-folder-file"/g)||[]).length,previews?1:3);
+      if(previews){
+        assert.match(html,/PDF öffnen: Plan_EG.pdf/);
+        assert.match(html,/Foto öffnen: Verteilung.jpg/);
+        assert.equal((html.match(/data-fit="contain"/g)||[]).length,folder_key==='zeichnungen'?2:1);
+        assert.match(html,/Plan_<wbr\/>EG.pdf/);
+      }
+    }
+  }
 });

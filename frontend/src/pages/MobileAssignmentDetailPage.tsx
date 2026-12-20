@@ -79,7 +79,7 @@ import "./MobileProjectFile.css";
 import "./MobileSiteOverview.css";
 import "./MobileProjectFolders.css";
 import { useProjectFolderFileCounts } from "./useProjectFolderFileCounts";
-import { MobileFolderPhotoTile } from "../components/MobileFolderPhotoTile";
+import { MobileFolderContents, MobileFolderIcon } from "../components/MobileFolderContents";
 
 const CACHE_KEY = "kb_mobile_assignments_cache_v1";
 
@@ -310,7 +310,7 @@ export function MobileAssignmentDetailPage() {
           </button>
         </>
       ) : isFoldersFlow ? (
-        <MobileProjectFoldersHeader assignment={assignment} onBack={() => setActiveTab(null)} />
+        <MobileProjectFoldersPanel key={assignment.site.id} assignment={assignment} onBack={() => setActiveTab(null)} />
       ) : !isMeasurementFlow && !isExtraWorkFlow && !isProjectPhotosFlow ? (
         <>
           <div className="mobile-project-file-heading">
@@ -383,7 +383,6 @@ export function MobileAssignmentDetailPage() {
       ) : null}
 
       {activeTab === "overview" && <OverviewPanel assignment={assignment} />}
-      {activeTab === "folders" && <MobileProjectFoldersPanel assignment={assignment} />}
       {activeTab === "measurement" && (
         <MobileMeasurementTab
           assignment={assignment}
@@ -413,17 +412,31 @@ export function MobileAssignmentDetailPage() {
 
 function MobileProjectFoldersHeader({
   assignment,
+  title,
+  parent,
   onBack,
+  children,
 }: {
   assignment: MobileAssignment;
+  title: string;
+  parent: string;
   onBack: () => void;
+  children?: ReactElement | null;
 }) {
+  const { site_number, name } = assignment.site;
+  const backLabel = parent === "Projektakte" ? "Zurück zur Projektakte"
+    : parent === "Projektordner" ? "Zurück zu den Projektordnern" : `Zurück zu ${parent}`;
   return (
     <header className="mobile-folder-page-header">
-      <button className="mobile-folder-project-back" type="button" onClick={onBack} aria-label={`Zurück zur Projektakte: ${assignment.site.name}`}>
-        <ArrowLeft aria-hidden="true" size={25} />
-        <span>{assignment.site.name}</span>
-      </button>
+      <div className="mobile-folder-actions">
+        <button className="mobile-folder-project-back" type="button" onClick={onBack} aria-label={backLabel}>
+          <ArrowLeft aria-hidden="true" size={25} />
+          <span>{parent}</span>
+        </button>
+        {children}
+      </div>
+      <h1>{title}</h1>
+      <p><Building2 aria-hidden="true" size={16} /><span>{[site_number, name].filter(Boolean).join(" · ")}</span></p>
     </header>
   );
 }
@@ -3781,7 +3794,7 @@ function MobileOverviewPhotoAction({
   );
 }
 
-function MobileProjectFoldersPanel({ assignment }: { assignment: MobileAssignment }) {
+function MobileProjectFoldersPanel({ assignment, onBack }: { assignment: MobileAssignment; onBack: () => void }) {
   const { user } = useAuth();
   const canOpenSharePointDirectly = user?.role === "admin" || user?.role === "project_manager" || user?.role === "office";
   const [folders, setFolders] = useState<ProjectFolder[]>([]);
@@ -3800,6 +3813,7 @@ function MobileProjectFoldersPanel({ assignment }: { assignment: MobileAssignmen
   const [openError, setOpenError] = useState<string | null>(null);
   const [documentPreview, setDocumentPreview] = useState<MobileDocumentPreviewState | null>(null);
   const [downloadingItemId, setDownloadingItemId] = useState<string | null>(null);
+  const childRequest = useRef<AbortController | null>(null);
   const documentPreviewUrlRef = useRef<string | null>(null);
 
   const revokeDocumentPreviewUrl = useCallback((): void => {
@@ -3815,6 +3829,7 @@ function MobileProjectFoldersPanel({ assignment }: { assignment: MobileAssignmen
   }, [revokeDocumentPreviewUrl]);
 
   useEffect(() => () => {
+    childRequest.current?.abort();
     revokeDocumentPreviewUrl();
   }, [revokeDocumentPreviewUrl]);
 
@@ -3891,21 +3906,30 @@ function MobileProjectFoldersPanel({ assignment }: { assignment: MobileAssignmen
     setFolderNavigationError(null);
     setOpenError(null);
     clearDocumentPreview();
+    const request = new AbortController();
+    childRequest.current?.abort();
+    childRequest.current = request;
     setIsLoadingNestedFolder(true);
     try {
       const childDocuments = await api.projectFolderItemChildren(
         assignment.site.id,
         selectedFolder.folder_key,
         item.id,
+        request.signal,
       );
+      if (request.signal.aborted) return;
       setFolderStack((currentStack) => [
         ...currentStack,
         { itemId: item.id, name: item.name, standardFolderKey: item.standard_folder_key ?? null, documents: childDocuments },
       ]);
     } catch (requestError) {
+      if (request.signal.aborted) return;
       setFolderNavigationError(readApiError(requestError, "Unterordner konnte nicht geladen werden."));
     } finally {
-      setIsLoadingNestedFolder(false);
+      if (childRequest.current === request) {
+        childRequest.current = null;
+        setIsLoadingNestedFolder(false);
+      }
     }
   }
 
@@ -4027,6 +4051,9 @@ function MobileProjectFoldersPanel({ assignment }: { assignment: MobileAssignmen
   }
 
   function handleBackFromFolderDetail(): void {
+    childRequest.current?.abort();
+    childRequest.current = null;
+    setIsLoadingNestedFolder(false);
     if (folderStack.length > 0) {
       setFolderStack((currentStack) => currentStack.slice(0, -1));
       setFolderNavigationError(null);
@@ -4041,21 +4068,21 @@ function MobileProjectFoldersPanel({ assignment }: { assignment: MobileAssignmen
   const currentLevel = folderStack.length > 0 ? folderStack[folderStack.length - 1] : undefined;
   const currentDocuments = currentLevel?.documents ?? documents;
   const isInSubfolder = Boolean(currentLevel);
-  const currentFolderTitle = currentLevel?.name ?? (
-    selectedFolder ? `${selectedFolder.sort_order}. ${selectedFolder.name}` : ""
-  );
-  const currentLoading = isInSubfolder ? isLoadingNestedFolder : isLoadingDocuments;
+  const currentLoading = isLoadingDocuments || isLoadingNestedFolder;
   const kiloFolder = selectedFolder?.folder_key === "aufmass" && folderStack.length === 1
     && currentLevel?.standardFolderKey === "kilopositionen" ? currentLevel : null;
 
   if (selectedFolder) {
+    const rootTitle = `${selectedFolder.sort_order}. ${selectedFolder.name}`;
+    const parent = isInSubfolder ? folderStack.at(-2)?.name ?? rootTitle : "Projektordner";
     return (
-      <div className="mobile-detail-panel mobile-folder-panel">
-        <div className="mobile-folder-actions">
-          <button className="icon-button secondary mobile-back-button" type="button" onClick={handleBackFromFolderDetail}>
-            <ArrowLeft aria-hidden="true" size={25} />
-            <span>{isInSubfolder ? "Zurück" : "Ordner"}</span>
-          </button>
+      <div className="mobile-folder-panel">
+        <MobileProjectFoldersHeader
+          assignment={assignment}
+          title={currentLevel?.name ?? rootTitle}
+          parent={parent}
+          onBack={handleBackFromFolderDetail}
+        >
           {kiloFolder ? (
             <button
               type="button"
@@ -4067,8 +4094,13 @@ function MobileProjectFoldersPanel({ assignment }: { assignment: MobileAssignmen
               <Plus aria-hidden="true" size={18} />
               Kilopositionen
             </button>
+          ) : canOpenSharePointDirectly && !isInSubfolder && selectedFolder.external_web_url ? (
+            <a className="mobile-folder-open-link" href={selectedFolder.external_web_url} target="_blank" rel="noreferrer" aria-label="In SharePoint öffnen">
+              <ExternalLink aria-hidden="true" size={16} />
+              SharePoint
+            </a>
           ) : null}
-        </div>
+        </MobileProjectFoldersHeader>
         {kiloFolder && kiloPositionOpen ? (
           <KiloPositionDialog
             assignmentId={assignment.id}
@@ -4089,23 +4121,10 @@ function MobileProjectFoldersPanel({ assignment }: { assignment: MobileAssignmen
           />
         ) : null}
 
-        <div className="mobile-folder-detail-head">
-          <div>
-            <span>Ordner {selectedFolder.sort_order}</span>
-            <h2>{currentFolderTitle}</h2>
-          </div>
-          {canOpenSharePointDirectly && !isInSubfolder && selectedFolder.external_web_url ? (
-            <a className="mobile-folder-open-link" href={selectedFolder.external_web_url} target="_blank" rel="noreferrer">
-              <ExternalLink aria-hidden="true" size={15} />
-              <span>In SharePoint öffnen</span>
-            </a>
-          ) : null}
-        </div>
-
         {kiloFolder?.savedKiloPdf ? (
           <p className="mobile-folder-kilo-success" role="status">„{kiloFolder.savedKiloPdf}“ wurde abgelegt.</p>
         ) : null}
-        {currentLoading ? <div className="empty-panel">Dateien werden geladen...</div> : null}
+        {currentLoading ? <div className="empty-panel" role="status">Ordner wird geladen…</div> : null}
         {documentsError ? <div className="form-error">{documentsError}</div> : null}
         {folderNavigationError ? <div className="form-error">{folderNavigationError}</div> : null}
         {openError ? <div className="form-error">{openError}</div> : null}
@@ -4118,45 +4137,23 @@ function MobileProjectFoldersPanel({ assignment }: { assignment: MobileAssignmen
             onDownload={() => void handleDownloadDocument(documentPreview.item)}
           />
         ) : null}
-        {!currentLoading && !documentsError && currentDocuments?.items.length === 0 ? (
-          <div className="empty-panel">Noch keine Dateien in diesem Ordner.</div>
-        ) : null}
-        {!currentLoading && !documentsError && currentDocuments && currentDocuments.items.length > 0 ? (
-          <div className={selectedFolder.folder_key === "fotos" ? "mobile-folder-photo-grid" : "mobile-folder-file-list"}>
-            {currentDocuments.items.map((item) => selectedFolder.folder_key === "fotos" && !item.is_folder && getProjectDocumentKind(item) === "image" ? (
-              <MobileFolderPhotoTile
-                key={item.id}
-                folderKey={selectedFolder.folder_key}
-                item={item}
-                siteId={assignment.site.id}
-                isOpening={openingItemId === item.id}
-                onOpen={() => void handleOpenDocument(item)}
-              />
-            ) : (
-              <MobileFolderFileItem
-                folderKey={selectedFolder.folder_key}
-                item={item}
-                key={item.id || item.name}
-                isOpening={openingItemId === item.id || (isLoadingNestedFolder && item.is_folder)}
-                siteId={assignment.site.id}
-                onOpen={() => {
-                  if (item.is_folder) {
-                    void handleOpenFolderItem(item);
-                    return;
-                  }
-                  void handleOpenDocument(item);
-                }}
-              />
-            ))}
-          </div>
+        {!currentLoading && !documentsError && currentDocuments ? (
+          <MobileFolderContents
+            folderKey={selectedFolder.folder_key}
+            siteId={assignment.site.id}
+            items={currentDocuments.items}
+            openingItemId={openingItemId}
+            onOpenFolder={handleOpenFolderItem}
+            onOpenDocument={handleOpenDocument}
+          />
         ) : null}
       </div>
     );
   }
 
   return (
-    <div className="mobile-detail-panel mobile-folder-panel mobile-folder-overview">
-      <h2>Ordner</h2>
+    <div className="mobile-folder-panel mobile-folder-overview">
+      <MobileProjectFoldersHeader assignment={assignment} title="Projektordner" parent="Projektakte" onBack={onBack} />
       {isLoadingFolders ? <div className="empty-panel">Ordnerstruktur wird geladen...</div> : null}
       {error ? <div className="form-error">{error}</div> : null}
       {!isLoadingFolders && !error && folders.length === 0 ? (
@@ -4166,12 +4163,12 @@ function MobileProjectFoldersPanel({ assignment }: { assignment: MobileAssignmen
         <div className="mobile-folder-list" aria-label="Projektordner">
           {folders.map((folder) => (
             <button className="mobile-folder-card" key={folder.id} type="button" onClick={() => setSelectedFolder(folder)}>
-              <span className="mobile-folder-icon"><FolderOpen aria-hidden="true" size={23} /></span>
+              <MobileFolderIcon folderKey={folder.folder_key} />
               <span className="mobile-folder-number">{folder.sort_order}.</span>
               <strong>{folder.name}</strong>
               <span className="mobile-folder-count-slot">
                 {typeof fileCounts[folder.folder_key] === "number" ? (
-                  <span className="mobile-folder-file-count" aria-label={`${fileCounts[folder.folder_key]} Dateien einschließlich Unterordner`}>
+                  <span className="mobile-folder-file-count" aria-label={`${fileCounts[folder.folder_key]} ${fileCounts[folder.folder_key] === 1 ? "Datei" : "Dateien"} einschließlich Unterordner`}>
                     {fileCounts[folder.folder_key]}
                   </span>
                 ) : fileCounts[folder.folder_key] === null ? (
@@ -4336,114 +4333,6 @@ function documentKindLabel(kind: ProjectDocumentKind): string {
     return "E-Mail";
   }
   return "Datei";
-}
-
-function MobileFolderFileItem({
-  folderKey,
-  item,
-  isOpening,
-  siteId,
-  onOpen,
-}: {
-  folderKey: string;
-  item: ProjectFolderDocumentItem;
-  isOpening: boolean;
-  siteId: number;
-  onOpen: () => void;
-}) {
-  const kind = getProjectDocumentKind(item);
-  const isPdf = kind === "pdf";
-
-  return (
-    <button
-      type="button"
-      className={`mobile-folder-card mobile-folder-file-card${isPdf ? " is-pdf-preview" : ""}`}
-      disabled={isOpening}
-      onClick={onOpen}
-    >
-      {isPdf ? (
-        <>
-          <MobilePdfThumbnail folderKey={folderKey} item={item} siteId={siteId} />
-          <span className="mobile-folder-file-copy">
-            <strong>{item.name}</strong>
-            <small>{formatProjectDocumentMeta(item, { includeFallbackType: false })}</small>
-          </span>
-          <ExternalLink aria-hidden="true" className="mobile-folder-file-open-icon" size={15} />
-        </>
-      ) : (
-        <>
-          {item.is_folder ? <FolderOpen aria-hidden="true" size={18} /> : <FileText aria-hidden="true" size={18} />}
-          <span>
-            <strong>{item.name}</strong>
-            <small>{formatProjectDocumentMeta(item, { includeFallbackType: false })}</small>
-          </span>
-          {!item.is_folder ? <ExternalLink aria-hidden="true" size={15} /> : null}
-        </>
-      )}
-    </button>
-  );
-}
-
-function MobilePdfThumbnail({
-  folderKey,
-  item,
-  siteId,
-}: {
-  folderKey: string;
-  item: ProjectFolderDocumentItem;
-  siteId: number;
-}) {
-  const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(null);
-  const [hasError, setHasError] = useState(false);
-
-  useEffect(() => {
-    let isCurrent = true;
-    let objectUrl: string | null = null;
-
-    async function loadThumbnail(): Promise<void> {
-      setHasError(false);
-      setThumbnailUrl(null);
-      try {
-        const blob = await api.projectFolderDocumentThumbnail(siteId, folderKey, item.id);
-        objectUrl = window.URL.createObjectURL(blob);
-        if (isCurrent) {
-          setThumbnailUrl(objectUrl);
-        } else {
-          window.URL.revokeObjectURL(objectUrl);
-        }
-      } catch {
-        if (isCurrent) {
-          setHasError(true);
-        }
-      }
-    }
-
-    void loadThumbnail();
-    return () => {
-      isCurrent = false;
-      if (objectUrl) {
-        window.URL.revokeObjectURL(objectUrl);
-      }
-    };
-  }, [folderKey, item.id, siteId]);
-
-  return (
-    <span className={thumbnailUrl && !hasError ? "mobile-pdf-thumbnail is-ready" : "mobile-pdf-thumbnail"}>
-      {thumbnailUrl && !hasError ? (
-        <img
-          alt=""
-          loading="lazy"
-          src={thumbnailUrl}
-          onError={() => setHasError(true)}
-        />
-      ) : (
-        <span className="mobile-pdf-thumbnail-placeholder" aria-hidden="true">
-          <FileText size={28} />
-          <small>PDF</small>
-        </span>
-      )}
-    </span>
-  );
 }
 
 function MobileMeasurementTab({

@@ -13,7 +13,7 @@ const overviewStyles = await readFile(new URL("../src/pages/MobileMeasurementOve
 test("all project-file labelled return buttons use the same heading-sized presentation", () => {
   const buttons = [...source.matchAll(/<button\b(?:(?!<\/button>)[\s\S])*<\/button>/g)]
     .map(match => match[0]).filter(button => button.includes("<span>Projektakte</span>"));
-  assert.equal(buttons.length, 3, "overview, extra work and measurements; folders show the site name");
+  assert.equal(buttons.length, 3, "overview, extra work and measurements; folders use a dynamic parent label");
   for (const button of buttons) {
     assert.match(button, /mobile-project-back-button/);
     assert.match(button, /size=\{25\}/);
@@ -29,7 +29,7 @@ test("all project-file labelled return buttons use the same heading-sized presen
 
 test("every mobile back arrow uses 25px, including nested documents and time entry", () => {
   const arrows = [...(source + timeSource + icon).matchAll(/<ArrowLeft\b[^>]*\/>/g)];
-  assert.equal(arrows.length, 17);
+  assert.equal(arrows.length, 16, "one shared back arrow across all project-folder levels");
   for (const [arrow] of arrows) assert.match(arrow, /size=\{25\}/);
   for (const className of ["mobile-back-button", "mobile-calendar-back", "mobile-document-preview-back", "mobile-folder-project-back"]) {
     assert.ok(sharedStyles.includes(className), className);

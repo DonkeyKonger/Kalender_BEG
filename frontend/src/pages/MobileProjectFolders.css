@@ -1,41 +1,40 @@
+@media (max-width: 699px) {
+  body:has(.mobile-detail-page.is-folders-view) { min-width: 0; }
+}
+
 .app-shell.is-mobile-workspace .mobile-detail-page.is-folders-view {
+  width: 100%;
   max-width: 560px;
   min-width: 0;
-  gap: 22px;
 }
 
-@media (max-width: 699px) {
-  body:has(.is-folders-view) { min-width: 0; }
+.mobile-folder-panel,
+.mobile-folder-group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 18px;
+  color: #152640;
 }
-
-.app-shell.is-mobile-workspace .mobile-folder-project-back {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: 44px;
-  max-width: 100%;
-  border: 0;
-  background: transparent;
-  padding: 6px 0;
-  color: #14243f;
-  font-size: 1rem;
-  font-weight: 700;
-  line-height: 1.4;
-  text-align: left;
-  box-shadow: none;
-}
-
-.mobile-folder-project-back > svg { flex-shrink: 0; color: #425f7c; }
-.mobile-folder-project-back > span { min-width: 0; overflow-wrap: anywhere; }
 
 .mobile-folder-actions {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 6px;
+  margin-bottom: 8px;
 }
 
-.mobile-folder-actions .mobile-folder-add-kilo {
+.app-shell.is-mobile-workspace .mobile-page .mobile-folder-actions .mobile-folder-project-back {
+  gap: 7px;
+  padding-inline: 0 6px;
+  color: #234468;
+  font-size: 0.9375rem;
+  font-weight: 650;
+}
+
+.mobile-folder-add-kilo,
+.mobile-folder-open-link {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -48,96 +47,212 @@
   color: #fff;
   padding: 8px 12px;
   font: inherit;
-  font-size: 0.875rem;
+  font-size: 0.8125rem;
   font-weight: 700;
 }
 
-.mobile-folder-add-kilo:disabled { opacity: 0.55; }
-.mobile-folder-kilo-success { overflow-wrap: anywhere; color: #12643d; font-size: 0.875rem; }
-
-@media (max-width: 359px) {
-  .mobile-folder-actions .mobile-folder-add-kilo { padding-inline: 8px; }
-  .app-shell.is-mobile-workspace .mobile-page .mobile-folder-actions:has(.mobile-folder-add-kilo) .mobile-back-button {
-    gap: 4px;
-    padding-inline: 0;
-    font-size: 1rem;
-  }
+.mobile-folder-open-link {
+  color: #234468;
+  background: #fff;
+  border: 1px solid #d5e0ee;
+  text-decoration: none;
 }
 
-.app-shell.is-mobile-workspace .mobile-folder-overview {
+.mobile-folder-add-kilo:disabled { opacity: 0.55; }
+.mobile-folder-kilo-success { overflow-wrap: anywhere; color: #12643d; font-size: 0.875rem; margin: 0; }
+
+.mobile-folder-page-header h1 {
+  margin: 0;
+  font-size: 1.5rem;
+  letter-spacing: -0.035rem;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.mobile-folder-page-header p {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 0;
+  color: #536984;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.mobile-folder-page-header svg,
+.mobile-folder-card svg { flex-shrink: 0; }
+
+.mobile-folder-group { gap: 8px; }
+
+.mobile-folder-group h2 {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  margin: 0 2px;
+  font-size: 0.9375rem;
+  font-weight: 700;
+}
+
+.mobile-folder-group h2 small,
+.mobile-folder-number {
+  color: #536984;
+  font-size: 0.8125rem;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+
+.mobile-folder-list,
+.mobile-folder-empty,
+.mobile-folder-preview-tile,
+.mobile-folder-preview-grid .mobile-folder-card {
+  border: 1px solid #d5e0ee;
+  border-radius: 9px;
+  overflow: hidden;
+  background: #fff;
+}
+
+.mobile-folder-empty {
+  display: flex;
+  justify-content: center;
+  align-items: center;
   gap: 10px;
+  padding: 24px 12px;
+  font-size: 0.875rem;
+  color: #536984;
+}
+
+.mobile-folder-card,
+.mobile-folder-preview-tile {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
   min-width: 0;
-  border: 0;
-  background: transparent;
-  padding: 0;
+  min-height: 62px;
+  color: inherit;
+  font: inherit;
+  font-size: 0.9375rem;
+  line-height: 1.35;
+  text-align: left;
+  white-space: normal;
+  padding: 8px 12px;
+  cursor: pointer;
   box-shadow: none;
 }
 
-.mobile-folder-overview h2 { margin: 0; font-size: 1.125rem; color: #14243f; }
-
-.mobile-folder-overview .mobile-folder-list {
-  gap: 0;
-  overflow: hidden;
-  border: 1px solid #d7e3f0;
-  border-radius: 8px;
-  background: #ffffff;
-  padding: 0 12px;
-}
-
-.app-shell.is-mobile-workspace .mobile-folder-overview .mobile-folder-card {
-  grid-template-columns: 36px 24px minmax(0, 1fr) auto 19px;
-  gap: 10px;
-  width: 100%;
-  min-width: 0;
-  min-height: 64px;
+.mobile-folder-list .mobile-folder-card {
+  position: relative;
+  background: transparent;
   border: 0;
   border-radius: 0;
-  padding: 10px 0;
-  box-shadow: none;
 }
 
-.app-shell.is-mobile-workspace .mobile-folder-overview .mobile-folder-card + .mobile-folder-card { border-top: 1px solid #e1e9f2; }
-.mobile-folder-overview .mobile-folder-card strong { white-space: normal; overflow-wrap: anywhere; font-weight: 650; }
-.mobile-folder-overview .mobile-folder-icon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 7px; background: #f0f6fa; }
-.mobile-folder-overview .mobile-folder-icon svg { color: #58758e; }
-.mobile-folder-overview .mobile-folder-number { color: #7b8da5; text-align: right; font-size: 0.8125rem; font-weight: 600; }
-.mobile-folder-overview .mobile-folder-chevron { color: #788da6; }
-.mobile-folder-count-slot { min-width: 22px; text-align: center; }
-.mobile-folder-file-count { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; padding: 0 5px; border-radius: 999px; background: #c53045; color: #ffffff; font-size: 0.6875rem; font-weight: 700; }
-.mobile-folder-count-unavailable { color: #7b8da5; }
-.app-shell.is-mobile-workspace .mobile-folder-project-back:focus-visible,
-.app-shell.is-mobile-workspace .mobile-folder-overview .mobile-folder-card:focus-visible { outline: 2px solid #315f91; outline-offset: -2px; }
-.mobile-folder-photo-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 4px;
-  min-width: 0;
+.mobile-folder-list .mobile-folder-card + .mobile-folder-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 12px auto;
+  height: 1px;
+  background: #e2e9f2;
 }
 
-.mobile-folder-photo-grid > .mobile-folder-file-card { grid-column: 1 / -1; }
+.mobile-folder-overview .mobile-folder-card { min-height: 68px; }
 
-.app-shell.is-mobile-workspace .mobile-folder-photo-tile {
-  position: relative;
+.mobile-folder-icon {
   display: grid;
   place-items: center;
-  min-width: 0;
-  width: 100%;
-  aspect-ratio: 1;
-  overflow: hidden;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: #e8edf4;
-  color: #60738e;
-  box-shadow: none;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 9px;
+  color: #906e37;
+  background: #f7f2e8;
 }
 
-.mobile-folder-photo-tile img { width: 100%; height: 100%; object-fit: cover; }
-.mobile-folder-photo-placeholder { display: grid; justify-items: center; gap: 5px; padding: 6px; }
-.mobile-folder-photo-placeholder small { font-size: 0.625rem; line-height: 1.3; white-space: normal; }
-.mobile-folder-photo-loading { position: absolute; inset: auto 0 0; padding: 4px; background: #14243fcc; color: white; font-size: 0.75rem; }
-.mobile-folder-photo-tile:focus-visible { outline: 2px solid #315f91; outline-offset: -2px; }
+.mobile-folder-icon[data-kind="terminplan"],
+.mobile-folder-file .mobile-folder-icon { color: #496f93; background: #edf4fa; }
+.mobile-folder-icon[data-kind="aufmass"] { color: #34766d; background: #eaf4f1; }
+.mobile-folder-icon[data-kind="dokumentation"] { color: #716389; background: #f2eff7; }
+.mobile-folder-icon[data-kind="fotos"],
+.mobile-folder-icon[data-kind="pdf"] { color: #b43b37; background: #fcf0ef; }
+.mobile-folder-chevron { color: #637d9d; }
+.mobile-folder-number { overflow-wrap: anywhere; max-width: 30%; }
+
+.mobile-folder-card > strong,
+.mobile-folder-file-label {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.mobile-folder-card strong,
+.mobile-folder-preview-tile strong { font-weight: 650; letter-spacing: -0.01em; }
+
+.mobile-folder-overview .mobile-folder-number { min-width: 1.4em; text-align: right; }
+.mobile-folder-count-slot:empty { display: none; }
+.mobile-folder-file-count {
+  display: block;
+  min-width: 24px;
+  padding: 3px 7px;
+  border-radius: 7px;
+  background: #edf2f8;
+  color: #536984;
+  font-size: 0.75rem;
+  font-weight: 650;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.mobile-folder-count-unavailable { color: #536984; }
+.mobile-folder-file-label { display: grid; gap: 4px; font-size: 0.875rem; }
+.mobile-folder-file-label small { color: #536984; font-size: 0.75rem; font-weight: 450; }
+
+.mobile-folder-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.mobile-folder-preview-grid .mobile-folder-card { grid-column: 1 / -1; }
+.mobile-folder-preview-tile { flex-direction: column; align-items: stretch; padding: 0; gap: 0; }
+.mobile-folder-preview-tile .mobile-folder-file-label { padding: 10px; font-size: 0.8125rem; align-content: start; }
+
+.mobile-folder-thumbnail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  aspect-ratio: 1.2;
+  overflow: hidden;
+  background: #edf2f8;
+  border-bottom: 1px solid #d5e0ee;
+  color: #536984;
+  text-align: center;
+}
+
+.mobile-folder-thumbnail small { font-size: 0.75rem; padding-inline: 6px; }
+.mobile-folder-thumbnail img { width: 100%; height: 100%; object-fit: cover; }
+.mobile-folder-thumbnail[data-fit="contain"] img { padding: 10px; object-fit: contain; }
+
+.mobile-folder-panel :is(.mobile-folder-card, .mobile-folder-preview-tile):focus-visible {
+  outline: 2px solid #315f91;
+  outline-offset: -2px;
+}
+
+.mobile-folder-panel :is(.mobile-folder-card, .mobile-folder-preview-tile):active { background: #eaf2fc; }
+
+@media (hover: hover) {
+  .mobile-folder-panel :is(.mobile-folder-card, .mobile-folder-preview-tile):hover { background: #eaf2fc; }
+}
+
+@media (max-width: 375px) {
+  .mobile-folder-card { gap: 8px; padding-inline: 9px; }
+  .mobile-folder-add-kilo, .mobile-folder-open-link { padding-inline: 8px; }
+  .mobile-folder-preview-grid { gap: 7px; }
+  .mobile-folder-preview-tile .mobile-folder-file-label { padding-inline: 8px; }
+}
 
 @media (min-width: 600px) {
-  .mobile-folder-photo-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .mobile-folder-preview-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
