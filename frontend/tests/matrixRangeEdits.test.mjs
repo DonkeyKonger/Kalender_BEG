@@ -15,6 +15,7 @@ function editor(initial, draft, endDate = '2026-09-25') {
   const noop = () => {};
   const response = { warnings: [], updated_cells: [] };
   const context = vm.createContext({
+    matrixIsEditable: true,
     initialEntries: initial, draftEntries: draft,
     activeCell: { siteId: 7, date: '2026-09-21', endDate, key: '7-2026-09-21' },
     autosaveRef: { current: null }, activeEditorRangeRef: { current: null },
@@ -31,6 +32,15 @@ function editor(initial, draft, endDate = '2026-09-25') {
   vm.runInContext(code, context);
   return { context, requests };
 }
+
+test('switching to read-only prevents pending single-day and range edits from being submitted', async () => {
+  for (const end of ['2026-09-21', '2026-09-25']) {
+    const { context, requests } = editor([entry(1)], [entry(1), entry(2)], end);
+    context.matrixIsEditable = false;
+    await context.saveActiveCell({ closeOnSuccess: true });
+    assert.deepEqual(requests, []);
+  }
+});
 
 test('adding the third worker sends the original baseline separately from requested people', async () => {
   const { context, requests } = editor([entry(1), entry(2)], [entry(1), entry(2), entry(3)]);

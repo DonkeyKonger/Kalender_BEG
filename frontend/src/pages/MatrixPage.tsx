@@ -289,8 +289,50 @@ export function MatrixPage() {
   const [isSavingAbsence, setIsSavingAbsence] = useState(false);
   const [isSiteCreateDrawerOpen, setIsSiteCreateDrawerOpen] = useState(false);
   const [siteCreateProjectManagerId, setSiteCreateProjectManagerId] = useState<number | null>(null);
-  const isEditable = canEditMainPage(user, "calendar");
-  const matrixIsEditable = isEditable && !isYearView;
+  const [desktopViewport] = useState(() => window.matchMedia("(min-width: 900px)"));
+  const [isMobileView, setIsMobileView] = useState(() => !desktopViewport.matches);
+  const matrixIsEditable = !isMobileView && !isYearView && canEditMainPage(user, "calendar");
+
+  const clearSelection = useCallback(() => {
+    setIsSelecting(false);
+    setSelectionStartCell(null);
+    setSelectionEndCell(null);
+    selectionAnchorRef.current = null;
+  }, []);
+
+  const closeActiveEditor = useCallback(() => {
+    activeCellRef.current = null;
+    activeEditorRangeRef.current = null;
+    setActiveCell(null);
+    setEditorAnchor(null);
+    setActiveEditorRange(null);
+    setPersonSearchSeed("");
+    setHighlightedPersonIndex(-1);
+    setOperationalAbsenceDetail(null);
+    clearSelection();
+  }, [clearSelection]);
+
+  useEffect(() => {
+    function syncViewport() {
+      setIsMobileView(!desktopViewport.matches);
+      if (desktopViewport.matches) return;
+
+      // A rotation or resize must not finish a desktop edit on the next tap.
+      if (autosaveRef.current !== null) {
+        window.clearTimeout(autosaveRef.current);
+        autosaveRef.current = null;
+      }
+      closeActiveEditor();
+      closeAbsenceEditor();
+      updateAssignmentDrag(null);
+      updateAssignmentResize(null);
+      setAssignmentCollisionNotice(null);
+      setIsSiteCreateDrawerOpen(false);
+    }
+    desktopViewport.addEventListener("change", syncViewport);
+    return () => desktopViewport.removeEventListener("change", syncViewport);
+  }, [desktopViewport, closeActiveEditor]);
+
   const hasPendingMatrixSave = useMemo(
     () => Object.values(saveStatus).some((status) => status === "dirty" || status === "saving"),
     [saveStatus],
@@ -845,7 +887,7 @@ export function MatrixPage() {
   }, [scheduleScrollToCurrentWeek]);
 
   const handleMatrixFirstInteraction = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!matrix || isYearView || isApplyingWeekSnapRef.current) {
+    if (event.pointerType === "touch" || !matrix || isYearView || isApplyingWeekSnapRef.current) {
       return;
     }
     const scrollElement = event.currentTarget;
@@ -1013,7 +1055,7 @@ export function MatrixPage() {
     event.stopPropagation();
     setPersonSearchSeed(event.key);
     setEditorAnchor(selectionAnchorRef.current ?? fallbackEditorAnchor(matrixScrollRef.current));
-  }, [activeAbsenceCell, activeCell, activeEditorRange, assignmentDrag, assignmentSuggestions, editorAnchor, highlightedPersonIndex, isSelecting, matrixIsEditable]);
+  }, [activeAbsenceCell, activeCell, activeEditorRange, assignmentDrag, assignmentSuggestions, closeActiveEditor, editorAnchor, highlightedPersonIndex, isSelecting, matrixIsEditable]);
 
   useEffect(() => {
     document.addEventListener("keydown", handleMatrixKeyboard);
@@ -1150,6 +1192,7 @@ export function MatrixPage() {
   }
 
   async function saveAbsenceFromEditor() {
+    if (!matrixIsEditable) return;
     if (!activeAbsenceCell || !selectedAbsencePersonId) {
       setError("Bitte eine Person fuer die Fehlzeit auswaehlen.");
       return;
@@ -1197,6 +1240,7 @@ export function MatrixPage() {
   }
 
   async function deleteOperationalAbsenceFromPlanning(absence: OperationalAbsence) {
+    if (isMobileView) return;
     const managerName = absence.project_manager.display_name;
     if (!window.confirm(`Abwesenheit von ${managerName} am ${formatOperationalAbsenceDate(absence.date)} löschen?`)) {
       return;
@@ -1251,18 +1295,6 @@ export function MatrixPage() {
     }
   }
 
-  function closeActiveEditor() {
-    activeCellRef.current = null;
-    activeEditorRangeRef.current = null;
-    setActiveCell(null);
-    setEditorAnchor(null);
-    setActiveEditorRange(null);
-    setPersonSearchSeed("");
-    setHighlightedPersonIndex(-1);
-    setOperationalAbsenceDetail(null);
-    clearSelection();
-  }
-
   function closeKeyboardEntry() {
     setEditorAnchor(null);
     setPersonSearchSeed("");
@@ -1282,7 +1314,7 @@ export function MatrixPage() {
   }
 
   async function saveActiveCell(options: { closeOnSuccess?: boolean } = {}, entriesForSave = draftEntries) {
-    if (!activeCell) {
+    if (!matrixIsEditable || !activeCell) {
       return;
     }
     if (autosaveRef.current) {
@@ -1389,13 +1421,6 @@ export function MatrixPage() {
     openEditorForRange(row, startCell, range, selectionAnchorRef.current);
   }
 
-  function clearSelection() {
-    setIsSelecting(false);
-    setSelectionStartCell(null);
-    setSelectionEndCell(null);
-    selectionAnchorRef.current = null;
-  }
-
   useEffect(() => {
     if (!isSelecting) {
       return;
@@ -1407,7 +1432,7 @@ export function MatrixPage() {
     }
     document.addEventListener("keydown", cancelSelection);
     return () => document.removeEventListener("keydown", cancelSelection);
-  }, [isSelecting]);
+  }, [clearSelection, isSelecting]);
 
   useEffect(() => {
     if (!assignmentDrag) {
@@ -1439,6 +1464,7 @@ export function MatrixPage() {
       }
       event.preventDefault();
       updateAssignmentDrag(null);
+      if (event.type === "pointercancel") return;
       void finishAssignmentDrag({
         ...current,
         mode: event.shiftKey ? "copy" : "move",
@@ -1485,9 +1511,10 @@ export function MatrixPage() {
         return;
       }
       event.preventDefault();
+      updateAssignmentResize(null);
+      if (event.type === "pointercancel") return;
       const target = findMatrixCellAtPoint(event.clientX, current.rowY);
       const finalResize = resizeStateForTarget(current, target);
-      updateAssignmentResize(null);
       void finishAssignmentResize(finalResize);
     }
 
@@ -2177,7 +2204,7 @@ export function MatrixPage() {
     <section className={["matrix-page", isCompactView ? "is-compact" : "", isYearView ? "is-year-view" : "", isCurrentPlanningOnly ? "is-current-planning" : ""].filter(Boolean).join(" ")}>
       <div className="matrix-toolbar">
         <div>
-          <p className="eyebrow">Planung</p>
+          <p className="eyebrow">Planung{isMobileView && " · Nur Ansicht"}</p>
           <h1>Baustellenkalender</h1>
         </div>
         <div className="matrix-actions">
@@ -2275,6 +2302,7 @@ export function MatrixPage() {
             cellMessage={cellMessage}
             dayColumnWidth={dayColumnWidth}
             isCompactView={isCompactView}
+            isMobileView={isMobileView}
             isEditable={matrixIsEditable}
             assignmentDragTarget={assignmentDrag?.target ?? null}
             assignmentResize={assignmentResize}
@@ -2375,7 +2403,7 @@ export function MatrixPage() {
             document.body,
           )}
 
-          {assignmentCollisionNotice && (
+          {!isMobileView && assignmentCollisionNotice && (
             <AssignmentCollisionNoticePopup
               notice={assignmentCollisionNotice}
               onDeleteCollisionDay={deleteAssignmentCollisionDay}
@@ -2390,9 +2418,11 @@ export function MatrixPage() {
 
 function MatrixNoteBadge({
   interactionContext,
+  readOnly,
   site,
 }: {
   interactionContext: MatrixNoteInteractionContext;
+  readOnly: boolean;
   site: MatrixRow["site"];
 }) {
   const [openNoteCount, setOpenNoteCount] = useState(site.open_note_count);
@@ -2550,7 +2580,9 @@ function MatrixNoteBadge({
             openModal();
           }}
           onFocus={(event) => schedulePreviewOpen(event.currentTarget)}
-          onPointerEnter={(event) => schedulePreviewOpen(event.currentTarget)}
+          onPointerEnter={(event) => {
+            if (event.pointerType === "mouse") schedulePreviewOpen(event.currentTarget);
+          }}
           onPointerLeave={schedulePreviewClose}
         >
           {formatMatrixOpenNoteBadgeCount(openNoteCount)}
@@ -2569,6 +2601,7 @@ function MatrixNoteBadge({
       {isModalOpen ? (
         <MatrixSiteNotesModal
           currentUserId={interactionContext.currentUserId}
+          readOnly={readOnly}
           loadNotes={loadNotes}
           people={interactionContext.people}
           site={site}
@@ -2637,6 +2670,7 @@ function MatrixNoteHoverPreview({
 
 type MatrixSiteNotesModalProps = {
   currentUserId: number | null;
+  readOnly: boolean;
   loadNotes: () => Promise<DashboardNote[]>;
   people: Person[];
   site: MatrixRow["site"];
@@ -2649,6 +2683,7 @@ type MatrixSiteNotesModalProps = {
 
 function MatrixSiteNotesModal({
   currentUserId,
+  readOnly,
   loadNotes,
   people,
   site,
@@ -2936,20 +2971,22 @@ function MatrixSiteNotesModal({
                 Erledigt <span>{completedCount}</span>
               </button>
             </div>
-            <button
-              className="dashboard-note-add-button"
-              disabled={isFormOpen}
-              type="button"
-              onClick={openCreateForm}
-            >
-              <Plus aria-hidden="true" size={14} />
-              Notiz hinzufügen
-            </button>
+            {!readOnly && (
+              <button
+                className="dashboard-note-add-button"
+                disabled={isFormOpen}
+                type="button"
+                onClick={openCreateForm}
+              >
+                <Plus aria-hidden="true" size={14} />
+                Notiz hinzufügen
+              </button>
+            )}
           </div>
 
           {error ? <p className="dashboard-note-error">{error}</p> : null}
 
-          {isFormOpen ? (
+          {!readOnly && isFormOpen ? (
             <form className="dashboard-note-form matrix-notes-form" onSubmit={(event) => void saveNote(event)}>
               <label className="dashboard-note-field dashboard-note-field-wide">
                 <span>Text</span>
@@ -3025,8 +3062,8 @@ function MatrixSiteNotesModal({
                 {visibleNotes.map((note) => (
                   <MatrixSiteNoteRow
                     busy={busyNoteId === note.id}
-                    canDelete={note.created_by_user_id === currentUserId}
-                    canEdit={note.created_by_user_id === currentUserId || note.shared_with_user_id === currentUserId}
+                    canDelete={!readOnly && note.created_by_user_id === currentUserId}
+                    canEdit={!readOnly && (note.created_by_user_id === currentUserId || note.shared_with_user_id === currentUserId)}
                     key={note.id}
                     note={note}
                     today={today}
@@ -3638,6 +3675,7 @@ type MatrixTableProps = {
   dayColumnWidth: number;
   highlightedCellRange: CellRange | null;
   isCompactView: boolean;
+  isMobileView: boolean;
   isEditable: boolean;
   assignmentDragTarget: AssignmentDragTarget | null;
   assignmentResize: AssignmentResizeState | null;
@@ -3703,7 +3741,7 @@ function MatrixTable(props: MatrixTableProps) {
   const tableWidth = matrixTableWidth(props.matrix.days, props.isCompactView);
   useLayoutEffect(() => {
     const scroll = props.matrixScrollRef.current;
-    if (!scroll || props.isCompactView || typeof ResizeObserver === "undefined") return;
+    if (!scroll || typeof ResizeObserver === "undefined") return;
     // Keep the first visible day in place when a column stops or starts being pinned.
     let detailsWidth = matrixScrollableDetailsWidth(scroll);
     const observer = new ResizeObserver(() => {
@@ -3745,9 +3783,9 @@ function MatrixTable(props: MatrixTableProps) {
       aria-label="Planmatrix"
       style={matrixCssVars}
       tabIndex={0}
-      onContextMenu={props.onMatrixContextMenu}
-      onKeyDown={props.onMatrixKeyDown}
-      onPointerDownCapture={props.onMatrixFirstInteraction}
+      onContextMenu={props.isMobileView ? undefined : props.onMatrixContextMenu}
+      onKeyDown={props.isEditable ? props.onMatrixKeyDown : undefined}
+      onPointerDownCapture={props.isMobileView ? undefined : props.onMatrixFirstInteraction}
     >
       <table className="matrix-table" style={tableStyle}>
         <colgroup>
@@ -3860,6 +3898,7 @@ function MatrixAbsencePlanningRow(props: MatrixTableCalendarProps) {
   }
 
   function scheduleOverflowClose(): void {
+    if (props.isMobileView) return;
     cancelOverflowClose();
     overflowCloseTimerRef.current = window.setTimeout(() => {
       overflowCloseTimerRef.current = null;
@@ -3923,7 +3962,7 @@ function MatrixAbsencePlanningRow(props: MatrixTableCalendarProps) {
                       }
                     }}
                     onContextMenu={(event) => {
-                      if (item.kind === "classic" && !props.isEditable) {
+                      if (props.isMobileView || (item.kind === "classic" && !props.isEditable)) {
                         return;
                       }
                       event.preventDefault();
@@ -3947,7 +3986,7 @@ function MatrixAbsencePlanningRow(props: MatrixTableCalendarProps) {
                     aria-haspopup="dialog"
                     className="absence-planning-more"
                     type="button"
-                    onMouseEnter={(event) => openOverflowFromTrigger(date, event.currentTarget)}
+                    onMouseEnter={props.isMobileView ? undefined : (event) => openOverflowFromTrigger(date, event.currentTarget)}
                     onMouseLeave={scheduleOverflowClose}
                     onClick={(event) => {
                       event.stopPropagation();
@@ -3961,6 +4000,7 @@ function MatrixAbsencePlanningRow(props: MatrixTableCalendarProps) {
                       anchor={props.absenceOverflowDetail.anchor}
                       date={date}
                       isEditable={props.isEditable}
+                      isMobileView={props.isMobileView}
                       items={dayAbsenceItems}
                       onClose={props.onCloseAbsenceOverflow}
                       onMouseEnter={cancelOverflowClose}
@@ -3984,6 +4024,7 @@ function AbsenceOverflowPopover({
   anchor,
   date,
   isEditable,
+  isMobileView,
   items,
   onClose,
   onMouseEnter,
@@ -3995,6 +4036,7 @@ function AbsenceOverflowPopover({
   anchor: EditorAnchor;
   date: string;
   isEditable: boolean;
+  isMobileView: boolean;
   items: PlanningAbsenceItem[];
   onClose: () => void;
   onMouseEnter: () => void;
@@ -4080,7 +4122,7 @@ function AbsenceOverflowPopover({
             className={absenceOverflowItemClassName(item)}
             key={planningAbsenceItemKey(item)}
             type="button"
-            title={item.kind === "operational" ? "Linksklick zeigt Details, Rechtsklick löscht den Eintrag" : "Rechtsklick entfernt nur diesen Tag"}
+            title={isMobileView ? absencePlanningTitle(item) : item.kind === "operational" ? "Linksklick zeigt Details, Rechtsklick löscht den Eintrag" : "Rechtsklick entfernt nur diesen Tag"}
             onClick={(event) => {
               event.stopPropagation();
               if (item.kind === "operational") {
@@ -4090,7 +4132,7 @@ function AbsenceOverflowPopover({
               }
             }}
             onContextMenu={(event) => {
-              if (item.kind === "classic" && !isEditable) {
+              if (isMobileView || (item.kind === "classic" && !isEditable)) {
                 return;
               }
               event.preventDefault();
@@ -4231,6 +4273,7 @@ function MatrixTableRow({ row, ...props }: MatrixTableRowProps) {
         />
         <MatrixNoteBadge
           interactionContext={props.noteInteractionContext}
+          readOnly={props.isMobileView}
           key={`${props.noteInteractionContext.currentUserId ?? "anonymous"}-${row.site.id}`}
           site={row.site}
         />
@@ -4484,8 +4527,9 @@ function CellDisplay({
             } as CSSProperties}
             title={assignmentChipTitle(assignment, absenceConflict, isEditable)}
             type="button"
+            disabled={!isEditable}
             onMouseDown={(event) => event.stopPropagation()}
-            onPointerDown={(event) => onStartAssignmentDrag(assignment, segmentStartDate, segmentEndDate, event)}
+            onPointerDown={isEditable ? (event) => onStartAssignmentDrag(assignment, segmentStartDate, segmentEndDate, event) : undefined}
             onContextMenu={(event) => {
               if (!isEditable) {
                 return;

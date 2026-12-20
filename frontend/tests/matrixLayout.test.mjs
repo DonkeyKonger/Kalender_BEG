@@ -39,8 +39,37 @@ test("the normal matrix keeps a dedicated site number, site color and one-line d
   assert.match(html, /<strong>Mo 14\.12\.<\/strong>/);
 });
 
+test("the mobile matrix keeps assignments and notes visible without editing controls", () => {
+  const date = "2026-12-14";
+  const site = { id: 1, site_number: "8007", name: "Klinik", status: "active", open_note_count: 2 };
+  const person = { id: 3, display_name: "Max Muster", short_code: "M.Muster", person_type: "internal" };
+  const assignment = { id: 4, person, start_date: date, end_date: date, assignment_type: "regular" };
+  const cells = [{ date, assignments: [assignment], absences: [], conflict_level: "none" }];
+  const render = (isMobileView, isCompactView) => {
+    const props = {
+      matrix: { days: [{ date }] }, isMobileView, isCompactView, dayColumnWidth: isCompactView ? 88 : 124,
+      isEditable: !isMobileView, canCreateSites: !isMobileView,
+      visibleRowGroups: [{ key: "all", rows: [{ site, cells }] }],
+      siteInfoDrafts: {}, noteInteractionContext: {}, matrixScrollRef: { current: null },
+      cellMessage: {}, saveStatus: {},
+    };
+    return renderToStaticMarkup(createElement(MemoryRouter, null, createElement(MatrixTable, props)));
+  };
+  for (const compact of [false, true]) {
+    const mobile = render(true, compact);
+    assert.match(mobile, /<button [^>]*person-chip[^>]*title="Max Muster"[^>]*disabled/);
+    assert.match(mobile, /<textarea [^>]*disabled/);
+    assert.match(mobile, /matrix-status-chip[^>]*disabled/);
+    assert.match(mobile, /matrix-open-note-badge/);
+    assert.doesNotMatch(mobile, /assignment-resize-handle|matrix-add-site-button|ziehen zum Verschieben/);
+    const desktop = render(false, compact);
+    assert.match(desktop, /assignment-resize-handle/);
+    assert.match(desktop, /matrix-add-site-button/);
+  }
+});
+
 test("only unpinned site columns count towards horizontal date offsets", () => {
-  for (const [total, pinned, offset] of [[614, 614, 0], [614, 336, 278], [614, 76, 538], [476, 476, 0]]) {
+  for (const [total, pinned, offset] of [[614, 614, 0], [614, 336, 278], [614, 76, 538], [476, 476, 0], [476, 232, 244], [476, 136, 340]]) {
     const values = { "--fixed-columns-width": total, "--pinned-columns-width": pinned };
     const style = { getPropertyValue: key => values[key] + "px" };
     assert.equal(matrixScrollableDetailsWidth({ style }), offset);

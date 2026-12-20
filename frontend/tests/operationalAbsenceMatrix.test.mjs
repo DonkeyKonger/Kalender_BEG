@@ -117,7 +117,8 @@ test("absence overflow hover opens only from the explicit accessible more button
   assert.ok(rowStart >= 0 && rowEnd > rowStart);
   assert.match(rowSource, /aria-expanded=\{props\.absenceOverflowDetail\?\.date === date\}/);
   assert.match(rowSource, /aria-haspopup="dialog"/);
-  assert.match(rowSource, /className="absence-planning-more"[\s\S]*onMouseEnter=\{\(event\) => openOverflowFromTrigger\(date, event\.currentTarget\)\}/);
+  assert.match(rowSource, /className="absence-planning-more"[\s\S]*onMouseEnter=\{props\.isMobileView \? undefined : \(event\) => openOverflowFromTrigger\(date, event\.currentTarget\)\}/);
+  assert.match(rowSource, /function scheduleOverflowClose\(\): void \{\s*if \(props\.isMobileView\) return;/);
   assert.match(rowSource, /className="absence-planning-more"[\s\S]*onMouseLeave=\{scheduleOverflowClose\}/);
   assert.match(rowSource, /function openOverflowFromTrigger[\s\S]*props\.onToggleAbsenceOverflow\(/);
   assert.doesNotMatch(rowSource, /<td[^>]*onMouseEnter=/);

@@ -1147,30 +1147,64 @@ button:disabled {
 }
 
 /* Keep the identifying columns above the details that scroll with the days. */
-@media (max-width: 800px) {
-  .matrix-page:not(.is-compact) .matrix-scroll {
-    --pinned-columns-width: 336px;
-    --pinned-layer: 4;
+@media (max-width: 899px) {
+  .app-main:has(.matrix-page) {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
+    height: 100dvh;
   }
 
-  .matrix-page:not(.is-compact) :is(.pm-col, .info-col, .status-col) {
+  .matrix-page {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+  }
+
+  .matrix-toolbar {
+    flex-shrink: 0;
+  }
+
+  .matrix-scroll {
+    --pinned-columns-width: 336px;
+    --pinned-layer: 4;
+    /* Leave room for site rows below the sticky headers even in landscape. */
+    min-height: min(310px, 100dvh - 20px);
+    max-height: none;
+    touch-action: pan-x pan-y pinch-zoom;
+    overscroll-behavior-x: contain;
+  }
+
+  .matrix-page.is-compact .matrix-scroll {
+    --pinned-columns-width: 232px;
+  }
+
+  .matrix-page .matrix-table .sticky-col:is(.pm-col, .info-col, .status-col) {
     left: auto;
   }
 
-  .matrix-page:not(.is-compact) .matrix-absence-row {
+  .matrix-absence-row {
     --pinned-layer: 14;
   }
 
-  .matrix-page:not(.is-compact) thead {
+  .matrix-table thead {
     --pinned-layer: 16;
   }
 
-  .matrix-page:not(.is-compact) .matrix-table .site-col {
+  .matrix-page .matrix-table .site-col {
     z-index: var(--pinned-layer);
   }
 
-  .matrix-page:not(.is-compact) .matrix-table .site-number-col {
+  .matrix-page .matrix-table .site-number-col {
     z-index: calc(var(--pinned-layer) + 1);
+  }
+
+  .matrix-page :is(.matrix-cell, .matrix-absence-cell, .absence-planning-chip:not(.operational-absence-chip)) {
+    cursor: default;
+  }
+
+  .matrix-page :is(.person-chip, .matrix-info-editor textarea, .matrix-status-chip):disabled {
+    pointer-events: none;
   }
 }
 
@@ -1181,6 +1215,25 @@ button:disabled {
 
   .matrix-page:not(.is-compact) .site-col {
     left: auto;
+  }
+
+  /* Keep the same table width by giving the scrolled info column the spare space. */
+  .matrix-page.is-compact .matrix-scroll {
+    --pinned-columns-width: 136px;
+  }
+
+  .matrix-page.is-compact .matrix-table :is(.site-col, .site-col-width) {
+    width: var(--pinned-columns-width);
+    min-width: var(--pinned-columns-width);
+  }
+
+  .matrix-page.is-compact .matrix-table :is(.info-col, .info-col-width) {
+    width: calc(232px + 136px - var(--pinned-columns-width));
+    min-width: calc(232px + 136px - var(--pinned-columns-width));
+  }
+
+  .matrix-page.is-compact .matrix-site-link :is(strong, .matrix-site-compact-meta) {
+    max-width: 100%;
   }
 }
 
@@ -4389,6 +4442,11 @@ button.entity-card:focus-visible,
   background: #fff3c4;
   color: #6d4b00;
   box-shadow: 0 1px 0 rgb(109 75 0 / 10%);
+}
+
+.person-chip:disabled {
+  opacity: 1;
+  cursor: default;
 }
 
 .person-chip.is-self-planned {
