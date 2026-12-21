@@ -1,13 +1,18 @@
 import asyncio
 from datetime import datetime
+from io import BytesIO
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, UploadFile
+from sqlalchemy import select
 
 from app.api.routes import sites
 from app.models.enums import UserRole
+from app.models.site_measurement_item import SiteMeasurementItem
 from app.services.photo_filename import PHOTO_FILENAME_TIMEZONE
+from app.tests.test_measurement_service import create_measurement_base, create_site, db_session
+from app.tests.test_measurement_timesheet_parser import _build_timesheet_7282_regression_pdf
 
 
 class FakeUploadFile:
@@ -59,126 +64,48 @@ def _install_document_content_fakes(monkeypatch, download):
     return calls
 
 
-@pytest.mark.parametrize(
-    ("folder_structure_version", "nested_folder_key", "target_folder_id"),
-    [(1, None, "documentation-folder-1"), (2, "zeitenlisten", "timesheet-folder-1")],
-)
-def test_timesheet_pdf_copy_uses_versioned_documentation_folder(
-    monkeypatch,
-    folder_structure_version,
-    nested_folder_key,
-    target_folder_id,
+@pytest.mark.parametrize("folder_structure_version", [1, 2])
+@pytest.mark.parametrize("import_mode", ["create_new", "append_existing"])
+def test_timesheet_import_saves_positions_without_accessing_project_files(
+    monkeypatch, folder_structure_version, import_mode
 ):
-    calls = {"folder": [], "resolve": [], "upload": []}
+    def unexpected_storage(*args, **kwargs):
+        pytest.fail("A timesheet import must not access the project file storage")
 
-    class FakeProjectFolderService:
-        def __init__(self, db):
-            self.db = db
+    monkeypatch.setattr(sites, "ProjectFolderService", unexpected_storage)
+    monkeypatch.setattr(sites, "ProjectStorageService", unexpected_storage)
 
-        def get_project_folder_for_site_by_key(self, site_id, folder_key, current_user):
-            calls["folder"].append((site_id, folder_key, current_user.role))
-            return SimpleNamespace(
-                external_drive_id="drive-1",
-                external_item_id="documentation-folder-1",
-                site=SimpleNamespace(
-                    project_folder_structure_version=folder_structure_version
-                ),
-            )
-
-    class FakeProjectStorageService:
-        def resolve_standard_upload_folder(self, **kwargs):
-            calls["resolve"].append(kwargs)
-            return target_folder_id
-
-        def upload_file_to_folder_without_overwrite(
-            self,
-            *,
-            drive_id,
-            folder_item_id,
-            filename,
-            content,
-            content_type,
-        ):
-            calls["upload"].append((drive_id, folder_item_id, filename, content, content_type))
-            return {"name": filename}
-
-    monkeypatch.setattr(sites, "ProjectFolderService", FakeProjectFolderService)
-    monkeypatch.setattr(sites, "ProjectStorageService", FakeProjectStorageService)
-
-    result = sites.store_timesheet_pdf_in_project_files(
-        db=object(),
-        site_id=7,
-        current_user=SimpleNamespace(role=UserRole.PROJECT_MANAGER),
-        file_name="Zeitenliste 8007.pdf",
-        pdf_content=b"pdf-bytes",
-        content_type="application/pdf",
-    )
-
-    assert result == {
-        "timesheet_document_saved": True,
-        "timesheet_document_name": "Zeitenliste 8007.pdf",
-        "timesheet_document_error": None,
-    }
-    assert calls["folder"] == [(7, "dokumentation", UserRole.PROJECT_MANAGER)]
-    assert calls["resolve"] == (
-        []
-        if folder_structure_version == 1
-        else [
-            {
-                "drive_id": "drive-1",
-                "root_folder_item_id": "documentation-folder-1",
-                "root_folder_key": "dokumentation",
-                "nested_folder_key": nested_folder_key,
-                "folder_structure_version": folder_structure_version,
-            }
-        ]
-    )
-    assert calls["upload"] == [
-        (
-            "drive-1",
-            target_folder_id,
-            "Zeitenliste 8007.pdf",
-            b"pdf-bytes",
-            "application/pdf",
+    with db_session() as db:
+        site = create_site(db)
+        site.project_folder_structure_version = folder_structure_version
+        existing = create_measurement_base(db, site) if import_mode == "append_existing" else None
+        file = UploadFile(
+            filename="Zeitenliste 7282.pdf",
+            file=BytesIO(_build_timesheet_7282_regression_pdf()),
         )
-    ]
-
-
-def test_timesheet_pdf_copy_returns_failed_status_for_storage_errors(monkeypatch):
-    class FakeProjectFolderService:
-        def __init__(self, db):
-            self.db = db
-
-        def get_project_folder_for_site_by_key(self, site_id, folder_key, current_user):
-            return SimpleNamespace(
-                external_drive_id="drive-1",
-                external_item_id="documentation-folder-1",
+        response = asyncio.run(
+            sites.import_measurement_timesheet(
+                site_id=site.id,
+                file=file,
+                import_mode=import_mode,
+                measurement_base_id=existing.id if existing else None,
+                measurement_base_name=None if existing else "Aufmaß Test",
+                current_user=SimpleNamespace(role=UserRole.PROJECT_MANAGER),
+                db=db,
             )
+        )
 
-    class FakeProjectStorageService:
-        def resolve_standard_upload_folder(self, **_kwargs):
-            return "documentation-folder-1"
-
-        def upload_file_to_folder_without_overwrite(self, **_kwargs):
-            raise HTTPException(400, "SharePoint-Ordner ist noch nicht angebunden.")
-
-    monkeypatch.setattr(sites, "ProjectFolderService", FakeProjectFolderService)
-    monkeypatch.setattr(sites, "ProjectStorageService", FakeProjectStorageService)
-
-    result = sites.store_timesheet_pdf_in_project_files(
-        db=object(),
-        site_id=7,
-        current_user=SimpleNamespace(role=UserRole.PROJECT_MANAGER),
-        file_name="Zeitenliste.pdf",
-        pdf_content=b"pdf-bytes",
-        content_type="application/pdf",
-    )
-
-    assert result == {
-        "timesheet_document_saved": False,
-        "timesheet_document_name": None,
-        "timesheet_document_error": "SharePoint-Ordner ist noch nicht angebunden.",
-    }
+        assert response.measurement_base.name == (existing.name if existing else "Aufmaß Test")
+        items = db.scalars(
+            select(SiteMeasurementItem).where(
+                SiteMeasurementItem.measurement_base_id == response.measurement_base.id
+            )
+        ).all()
+        assert len(items) == response.imported_count == len(response.items) > 0
+        assert {item.source_file_name for item in items} == {file.filename}
+        assert response.timesheet_document_saved is False
+        assert response.timesheet_document_name is None
+        assert response.timesheet_document_error is None
 
 
 def test_project_folder_document_content_serves_safe_pdf_inline(monkeypatch):

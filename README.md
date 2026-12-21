@@ -130,7 +130,7 @@ Die Unterordner bleiben unverändert.
 - Aufmaß: `1. Zusatzaufträge`, `2. Kilopositionen`, `3. Lieferscheine` (gleichrangig)
 - Dokumentation: `1. Zeitenlisten`
 
-Abgeschlossene Zusatzaufträge und importierte Zeitenlisten werden bei Version 2 in die entsprechenden Unterordner abgelegt. Version 1 behält die bisherigen Ablagepfade. Die Standardfreigaben für Monteure bleiben Terminplan, Aufmaß, Dokumentation, Zeichnungen und Fotos. Individuelle Freigaben bleiben erhalten.
+Abgeschlossene Zusatzaufträge werden bei Version 2 im Unterordner `1. Zusatzaufträge` abgelegt. Version 1 behält dafür den bisherigen Ablagepfad. Beim Import einer Zeitenliste übernimmt die Aufmaßübersicht in beiden Versionen die Positionen und den Quelldateinamen, ohne die PDF in den Projektdateien abzulegen. Bereits abgelegte Dateien bleiben erhalten. Die Standardfreigaben für Monteure bleiben Terminplan, Aufmaß, Dokumentation, Zeichnungen und Fotos. Individuelle Freigaben bleiben erhalten.
 
 Lokale Pruefung:
 

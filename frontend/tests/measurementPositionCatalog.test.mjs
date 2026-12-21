@@ -12,7 +12,7 @@ const mobilePageSource = await readFile(new URL("../src/pages/MobileAssignmentDe
 const apiSource = await readFile(new URL("../src/lib/api.ts", import.meta.url), "utf8");
 const stylesSource = await readFile(new URL("../src/styles.css", import.meta.url), "utf8");
 
-test("every successful offer import refreshes the selected batch position catalog", () => {
+test("timesheet import refreshes the position catalog without updating project files", () => {
   const importStart = sitePageSource.indexOf("async function importMeasurementTimesheet(");
   const importEnd = sitePageSource.indexOf("function updateSiteDraft(", importStart);
   const importSource = sitePageSource.slice(importStart, importEnd);
@@ -21,6 +21,8 @@ test("every successful offer import refreshes the selected batch position catalo
   assert.doesNotMatch(importSource, /selectedMeasurementBatch\?\.measurement_base_id === result\.measurement_base\.id/);
   assert.match(importSource, /api\.siteMeasurementBatchItems\(site\.id, selectedBatchId\)/);
   assert.match(importSource, /setMeasurementBatchItems\(orderMeasurementItemsByColumnPosition\(selectedBatchItems\)\)/);
+  assert.match(importSource, /result\.imported_count/);
+  assert.doesNotMatch(importSource, /timesheet_document_|setFoldersLoaded|setFolderDocumentsReloadKey|Dokumentation/);
 });
 
 test("desktop and mobile position catalogs always bypass stale HTTP responses", () => {

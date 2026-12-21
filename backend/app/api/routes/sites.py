@@ -106,7 +106,7 @@ from app.services.photo_filename import (
     user_photo_name,
 )
 from app.services.project_folder_service import ProjectFolderService, role_can_access_project_folder
-from app.services.project_folder_template import CURRENT_PROJECT_FOLDER_STRUCTURE_VERSION, standard_child_keys_by_name
+from app.services.project_folder_template import standard_child_keys_by_name
 from app.services.project_photo_pdf_service import ProjectPhotoPdfService
 from app.services.project_manager_service import ProjectManagerService
 from app.services.project_pdf_editor import render_pdf, render_pdf_with_attachments, split_pdf
@@ -150,8 +150,6 @@ PDF_APPEND_CONTENT_TYPES = {
     "application/pdf",
     "application/x-pdf",
 }
-TIMESHEET_DOCUMENTATION_FOLDER_KEY = "dokumentation"
-TIMESHEET_NESTED_FOLDER_KEY = "zeitenlisten"
 
 
 @router.get("", response_model=list[SiteRead])
@@ -1914,69 +1912,11 @@ async def import_measurement_timesheet(
         measurement_base_id=measurement_base_id,
         measurement_base_name=measurement_base_name,
     )
-    document_result = store_timesheet_pdf_in_project_files(
-        db=db,
-        site_id=site_id,
-        current_user=current_user,
-        file_name=file_name,
-        pdf_content=pdf_content,
-        content_type=file.content_type,
-    )
     return MeasurementImportResponse(
         **summary,
-        **document_result,
         items=[MeasurementItemRead.model_validate(item) for item in items],
     )
 
-
-def store_timesheet_pdf_in_project_files(
-    *,
-    db: Session,
-    site_id: int,
-    current_user: User,
-    file_name: str,
-    pdf_content: bytes,
-    content_type: str | None,
-) -> dict[str, object]:
-    try:
-        folder = ProjectFolderService(db).get_project_folder_for_site_by_key(
-            site_id,
-            TIMESHEET_DOCUMENTATION_FOLDER_KEY,
-            current_user,
-        )
-        storage = ProjectStorageService()
-        folder_structure_version = getattr(
-            getattr(folder, "site", None), "project_folder_structure_version", 1
-        )
-        target_folder_id = folder.external_item_id
-        if folder_structure_version == CURRENT_PROJECT_FOLDER_STRUCTURE_VERSION:
-            target_folder_id = storage.resolve_standard_upload_folder(
-                drive_id=folder.external_drive_id,
-                root_folder_item_id=folder.external_item_id,
-                root_folder_key=TIMESHEET_DOCUMENTATION_FOLDER_KEY,
-                nested_folder_key=TIMESHEET_NESTED_FOLDER_KEY,
-                folder_structure_version=folder_structure_version,
-            )
-        uploaded = storage.upload_file_to_folder_without_overwrite(
-            drive_id=folder.external_drive_id,
-            folder_item_id=target_folder_id,
-            filename=file_name,
-            content=pdf_content,
-            content_type=content_type or "application/pdf",
-        )
-    except HTTPException as error:
-        detail = error.detail if isinstance(error.detail, str) else "Speicherung fehlgeschlagen."
-        return {
-            "timesheet_document_saved": False,
-            "timesheet_document_name": None,
-            "timesheet_document_error": detail,
-        }
-
-    return {
-        "timesheet_document_saved": True,
-        "timesheet_document_name": uploaded.get("name") or file_name,
-        "timesheet_document_error": None,
-    }
 
 @router.get("/{site_id}/removal-plan", response_model=SiteRemovePlan)
 def site_removal_plan(
