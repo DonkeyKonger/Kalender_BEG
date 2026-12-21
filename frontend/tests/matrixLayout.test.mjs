@@ -39,6 +39,27 @@ test("the normal matrix keeps a dedicated site number, site color and one-line d
   assert.match(html, /<strong>Mo 14\.12\.<\/strong>/);
 });
 
+test("vacation chips use the project manager's displayed code and keep employee labels", () => {
+  const date = "2026-12-23";
+  const people = [
+    { id: 1, display_name: "CE", first_name: "Christopher", last_name: "CE", short_code: "C.CE", user_roles: ["project_manager"] },
+    { id: 2, display_name: "Max Muster", first_name: "Max", last_name: "Muster", short_code: "M.Muster", user_roles: ["monteur"] },
+  ];
+  const props = {
+    matrix: { days: [{ date }] }, visibleRowGroups: [], showAbsences: true, dayColumnWidth: 124,
+    peopleById: new Map(people.map(person => [person.id, { ...person, person_type: "internal" }])),
+    operationalAbsences: [],
+    absences: people.map(({ id }) => ({
+      id, person_id: id, absence_type: "vacation", start_date: date, end_date: date, status: "active",
+    })),
+    matrixScrollRef: { current: null },
+  };
+  const html = renderToStaticMarkup(createElement(MatrixTable, props));
+  assert.doesNotMatch(html, /C\.CE/);
+  assert.match(html, /absence-block-vacation"[^>]*><span>CE<\/span>/);
+  assert.match(html, /<span>M\.Muster<\/span>/);
+});
+
 test("the mobile matrix keeps assignments and notes visible without editing controls", () => {
   const date = "2026-12-14";
   const site = { id: 1, site_number: "8007", name: "Klinik", status: "active", open_note_count: 2 };

@@ -3503,6 +3503,16 @@ function AbsenceCellEditorPopup({
   );
 }
 
+function AbsencePersonName({ person }: { person: Person }) {
+  const label = absencePersonLabel(person);
+  return (
+    <>
+      <span>{person.display_name}</span>
+      {label !== person.display_name.trim() && <small>{label}</small>}
+    </>
+  );
+}
+
 function AbsenceCellEditor({
   activeCell,
   absenceType,
@@ -3562,8 +3572,7 @@ function AbsenceCellEditor({
         <label className="cell-editor-label" htmlFor="matrix-absence-person-search">Person</label>
         {selectedPerson && (
           <div className="absence-selected-person">
-            <span>{selectedPerson.display_name}</span>
-            <small>{calendarPersonCode(selectedPerson)}</small>
+            <AbsencePersonName person={selectedPerson} />
           </div>
         )}
         <input
@@ -3626,8 +3635,7 @@ function AbsenceCellEditor({
                 onClick={() => choosePerson(person)}
                 onMouseEnter={() => setHighlightedIndex(index)}
               >
-                <span>{person.display_name}</span>
-                <small>{calendarPersonCode(person)}</small>
+                <AbsencePersonName person={person} />
               </button>
             ))}
           </div>
@@ -5603,6 +5611,9 @@ function absenceTypeSortPriority(absence: Absence): number {
 }
 
 function absencePersonLabel(person: Person | undefined): string {
+  if (person?.user_roles?.includes("project_manager")) {
+    return projectManagerCode(person);
+  }
   return person ? calendarPersonCode(person) : "Person";
 }
 
