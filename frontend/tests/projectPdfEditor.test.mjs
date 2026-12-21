@@ -29,7 +29,7 @@ async function importBundle(relativeEntry, plugins = []) {
 const apiMockPlugin = {
   name: "project-pdf-api-mock",
   setup(esbuild) {
-    esbuild.onResolve({ filter: /^\.\.\/\.\.\/lib\/api$/ }, () => ({
+    esbuild.onResolve({ filter: /^\.\.\/(?:\.\.\/)?lib\/api$/ }, () => ({
       path: "project-pdf-api-mock",
       namespace: "project-pdf-test",
     }));
@@ -82,6 +82,7 @@ const measurement = await importBundle("src/components/projectPdf/measurement.ts
 const editorModule = await importBundle("src/components/projectPdf/editor.ts");
 const apiModule = await importBundle("src/components/projectPdf/projectPdfApi.ts", [apiMockPlugin]);
 const { formatProjectDocumentUploaded } = await importBundle("src/lib/projectFiles.ts");
+const { ProjectPdfIcon, InvoiceShield } = await importBundle("src/components/ProjectPdfIcon.tsx", [apiMockPlugin]);
 const folders = await importBundle("src/components/projectPdf/pdfFolders.ts", [apiMockPlugin]);
 const { PdfToolbar } = await importBundle("src/components/projectPdf/PdfToolbar.tsx");
 const eventTestPlugin = {
@@ -986,6 +987,24 @@ test("draft completion adds, edits and rejects overflowing notes without corrupt
     }),
     /Text passt nicht auf die Seite/,
   );
+});
+
+test("folder entries render known PDF status immediately and only scan unclassified versions", () => {
+  function icon(is_einvoice, invoice_version = "v1") {
+    return ProjectPdfIcon({
+      siteId: 7, folderKey: "rechnungen", children: "PDF", size: 20,
+      item: { id: "doc", name: "Rechnung.pdf", file_extension: "pdf", invoice_version, is_einvoice },
+    });
+  }
+  assert.equal(icon(true).type, InvoiceShield);
+  assert.equal(icon(true).props.status, true);
+  assert.equal(icon(true).props.size, 20);
+  assert.equal(icon(false).props.children, "PDF");
+  for (const unknown of [null, undefined, "true"]) {
+    assert.notEqual(icon(unknown).type, InvoiceShield);
+    assert.notEqual(icon(unknown).type, icon(false).type);
+    assert.notEqual(icon(unknown).key, icon(unknown, "v2").key);
+  }
 });
 
 test("only explicit invoice detection marks the opened PDF version", () => {

@@ -7,11 +7,15 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pypdf import PdfReader, PdfWriter
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
 
 from app.api.dependencies import get_current_app_user
 from app.api.routes import sites
 from app.core.database import get_db
 from app.models.enums import UserRole
+from app.models.project_folder import ProjectPdfInvoiceStatus
 
 
 PDF_APPEND_URL = "/sites/7/documents/folders/dokumentation/items/pdf-1/pdf/append"
@@ -125,10 +129,17 @@ def route_client(monkeypatch, role, permissions, storage=None, *, stub_split=Tru
 
         def get_project_folder_for_site_by_key(self, site_id, folder_key, user):
             folder_calls.append((site_id, folder_key, user.role))
-            return SimpleNamespace(external_drive_id="drive-1", external_item_id="folder-1")
+            return SimpleNamespace(
+                external_drive_id="drive-1", external_item_id="folder-1",
+                folder_key=folder_key, name="Dokumentation",
+            )
+
+    def make_storage(db=None):
+        storage.db = db
+        return storage
 
     monkeypatch.setattr(sites, "ProjectFolderService", Folders)
-    monkeypatch.setattr(sites, "ProjectStorageService", lambda: storage)
+    monkeypatch.setattr(sites, "ProjectStorageService", make_storage)
     monkeypatch.setattr(sites, "invalidate_site_counts", lambda db, site_id: invalidations.append(site_id))
     if stub_split:
         monkeypatch.setattr(
@@ -138,7 +149,15 @@ def route_client(monkeypatch, role, permissions, storage=None, *, stub_split=Tru
         )
     app = FastAPI()
     app.include_router(sites.router)
-    app.dependency_overrides[get_db] = lambda: SimpleNamespace(commit=lambda: commits.append(True))
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    ProjectPdfInvoiceStatus.__table__.create(engine)
+
+    def test_db():
+        with Session(engine) as db:
+            event.listen(db, "after_commit", lambda session: commits.append(True))
+            yield db
+
+    app.dependency_overrides[get_db] = test_db
     app.dependency_overrides[get_current_app_user] = lambda: SimpleNamespace(
         role=role, office_page_permissions=permissions
     )

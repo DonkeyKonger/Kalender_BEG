@@ -68,6 +68,8 @@ class ProjectFolderDocumentItem(BaseModel):
     size: int | None = None
     created_date_time: str | None = None
     last_modified_date_time: str | None = None
+    invoice_version: str | None = None
+    is_einvoice: bool | None = None
     mime_type: str | None = None
     file_extension: str | None = None
     standard_folder_key: str | None = None

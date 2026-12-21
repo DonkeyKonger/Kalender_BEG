@@ -52,7 +52,7 @@ class FakeGraphClient:
             return {"id": "site-1", "displayName": "SharePoint Site"}
         if path == (
             "/drives/drive-1/items/folder-1/children"
-            "?$select=id,name,webUrl,size,createdDateTime,lastModifiedDateTime,file,folder"
+            "?$select=id,name,webUrl,size,eTag,createdDateTime,lastModifiedDateTime,file,folder"
         ):
             return {
                 "value": [
@@ -75,7 +75,7 @@ class FakeGraphClient:
             }
         if path == (
             "/drives/drive-1/items/folder-2/children"
-            "?$select=id,name,webUrl,size,createdDateTime,lastModifiedDateTime,file,folder"
+            "?$select=id,name,webUrl,size,eTag,createdDateTime,lastModifiedDateTime,file,folder"
         ):
             return {
                 "value": [
@@ -164,7 +164,7 @@ class FakeGraphClient:
         )):
             return {"value": []}
         if path.startswith("/drives/drive-1/items/") and path.endswith(
-            "/children?$select=id,name,webUrl,size,createdDateTime,lastModifiedDateTime,file,folder"
+            "/children?$select=id,name,webUrl,size,eTag,createdDateTime,lastModifiedDateTime,file,folder"
         ):
             return {"value": []}
         raise AssertionError(f"unexpected get path: {path}")
@@ -471,7 +471,7 @@ def test_create_project_folder_for_site_keeps_existing_material_order_template()
         def get(self, path):
             if path == (
                 "/drives/drive-1/items/folder-15/children"
-                "?$select=id,name,webUrl,size,createdDateTime,lastModifiedDateTime,file,folder"
+                "?$select=id,name,webUrl,size,eTag,createdDateTime,lastModifiedDateTime,file,folder"
             ):
                 return {
                     "value": [

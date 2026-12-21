@@ -1451,9 +1451,10 @@ export const api = {
     );
   },
 
-  projectPdfInvoiceStatus(siteId: number, folderKey: string, itemId: string, signal: AbortSignal) {
+  projectPdfInvoiceStatus(siteId: number, folderKey: string, itemId: string, signal: AbortSignal, version?: string | null) {
+    const query = version ? "?version=" + encodeURIComponent(version) : "";
     return request<{ is_einvoice: boolean | null }>(
-      `/sites/${siteId}/documents/folders/${encodeURIComponent(folderKey)}/items/${encodeURIComponent(itemId)}/pdf/invoice-status`,
+      `/sites/${siteId}/documents/folders/${encodeURIComponent(folderKey)}/items/${encodeURIComponent(itemId)}/pdf/invoice-status${query}`,
       { signal, cache: "no-store" },
     );
   },

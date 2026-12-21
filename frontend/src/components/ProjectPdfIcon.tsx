@@ -20,6 +20,9 @@ export function InvoiceShield({ status, size = 16, dark = false }: {
   </span>;
 }
 
+// Keep the first scan while a list entry is reused (e.g. after filtering or opening a preview).
+const scanned = new WeakMap<ProjectFolderDocumentItem, boolean>();
+
 // Avoid a burst of Graph downloads when opening a large folder.
 const pending = new Set<() => Promise<void>>();
 let running = 0;
@@ -46,7 +49,12 @@ export function ProjectPdfIcon(props: Props) {
   if (item.is_folder || !item.id || (getProjectDocumentKind(item) !== "pdf" && !/\.pdf$/i.test(item.name))) {
     return <>{children}</>;
   }
-  const key = JSON.stringify([siteId, folderKey, item.id, item.last_modified_date_time, item.size]);
+  const known = item.is_einvoice ?? scanned.get(item);
+  if (known === true) return <InvoiceShield status size={props.size} />;
+  if (known === false) return <>{children}</>;
+  const key = JSON.stringify([
+    siteId, folderKey, item.id, item.invoice_version, item.last_modified_date_time, item.size,
+  ]);
   return <VisiblePdfIcon key={key} {...props} />;
 }
 
@@ -60,8 +68,10 @@ function VisiblePdfIcon({ siteId, folderKey, item, size = 16, children }: Props)
       if (signal.aborted) return;
       observer?.disconnect();
       try {
-        const result = await api.projectPdfInvoiceStatus(siteId, folderKey, item.id, signal);
-        if (!signal.aborted) setInvoice(result.is_einvoice);
+        const result = await api.projectPdfInvoiceStatus(siteId, folderKey, item.id, signal, item.invoice_version);
+        if (signal.aborted) return;
+        if (typeof result.is_einvoice === "boolean") scanned.set(item, result.is_einvoice);
+        setInvoice(result.is_einvoice);
       } catch {
         if (!signal.aborted) setInvoice(null);
       }
@@ -84,7 +94,7 @@ function VisiblePdfIcon({ siteId, folderKey, item, size = 16, children }: Props)
       pending.delete(load);
       controller.abort();
     };
-  }, [siteId, folderKey, item.id]);
+  }, [siteId, folderKey, item]);
 
   if (invoice === true || invoice === null) return <InvoiceShield status={invoice} size={size} />;
   if (invoice === false) return <>{children}</>;

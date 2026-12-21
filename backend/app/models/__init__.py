@@ -32,7 +32,7 @@ from app.models.price_comparison_upload import (
     PriceComparisonUploadFile,
     PriceComparisonUploadJob,
 )
-from app.models.project_folder import ProjectFolder, ProjectFolderDocumentCaption
+from app.models.project_folder import ProjectFolder, ProjectFolderDocumentCaption, ProjectPdfInvoiceStatus
 from app.models.project_folder_count import ProjectFolderCount
 from app.models.project_manager_folder import ProjectManagerFolder
 from app.models.push_notification import PendingPlanPushNotification, UserPushDevice
@@ -99,6 +99,7 @@ __all__ = [
     "ProjectFolderCount",
     "ProjectManagerFolder",
     "ProjectFolderDocumentCaption",
+    "ProjectPdfInvoiceStatus",
     "Site",
     "SiteInternalNote",
     "SiteNoteBlock",

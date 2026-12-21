@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from collections import OrderedDict
-from threading import Lock
 import logging
 import re
 from collections.abc import Iterator
@@ -25,6 +23,7 @@ from app.services.microsoft_graph_client import (
     MicrosoftGraphRequestError,
 )
 from app.services.pdf_invoice import invoice_status, verify_pdf_restore
+from app.services.project_pdf_invoice_cache import get_or_scan_invoice, invoice_version_key
 from app.services.project_folder_template import (
     CURRENT_PROJECT_FOLDER_STRUCTURE_VERSION,
     LEGACY_PROJECT_FOLDER_STRUCTURE_VERSION,
@@ -48,11 +47,6 @@ MATERIAL_ORDER_TEMPLATE_RESOURCE = (
 EXTRA_WORK_ARCHIVE_FOLDER_KEY = "zusatzauftraege"
 
 LOGGER = logging.getLogger(__name__)
-
-
-# Cache only the classification of an exact Graph version, never file contents.
-_invoice_cache: OrderedDict[tuple[str, str, str], bool | None] = OrderedDict()
-_invoice_cache_lock = Lock()
 
 
 class ProjectStorageService:
@@ -448,8 +442,18 @@ class ProjectStorageService:
             )
 
         collection = f"/drives/{quote(drive_id, safe='')}/items/{quote(folder_item_id, safe='')}/children"
-        fields = "id,name,webUrl,size,createdDateTime,lastModifiedDateTime,file,folder"
-        return [_document_item(item) for item in self._iter_children(collection, fields)]
+        fields = "id,name,webUrl,size,eTag,createdDateTime,lastModifiedDateTime,file,folder"
+        documents = []
+        for item in self._iter_children(collection, fields):
+            document = _document_item(item)
+            etag = item.get("eTag") or item.get("@odata.etag")
+            if (
+                document["file_extension"] == "pdf" and document["id"]
+                and isinstance(etag, str) and etag
+            ):
+                document["invoice_version"] = invoice_version_key(drive_id, document["id"], etag)
+            documents.append(document)
+        return documents
 
     def count_folder_files(self, *, drive_id: str | None, folder_item_id: str | None) -> int:
         """Count files in this tree, never folders or remote shortcuts; fail rather than return a partial count."""
@@ -700,7 +704,12 @@ class ProjectStorageService:
         return _document_item(drive_item)
 
     def pdf_invoice_status(
-        self, *, drive_id: str | None, folder_item_id: str | None, item_id: str
+        self,
+        *,
+        drive_id: str | None,
+        folder_item_id: str | None,
+        item_id: str,
+        expected_version: str | None = None,
     ) -> bool | None:
         drive_id, folder_item_id = self._require_pdf_storage(drive_id, folder_item_id)
         # Recheck folder membership and version even for cached results.
@@ -708,18 +717,16 @@ class ProjectStorageService:
             drive_id=drive_id, root_folder_item_id=folder_item_id, item_id=item_id
         )
         etag = _require_pdf_item(item)
-        key = (drive_id, item_id, etag)
-        with _invoice_cache_lock:
-            if key in _invoice_cache:
-                _invoice_cache.move_to_end(key)
-                return _invoice_cache[key]
-        snapshot = self._read_pdf_snapshot(drive_id, folder_item_id, item_id, item, etag)
-        result = invoice_status(snapshot["content"])
-        with _invoice_cache_lock:
-            _invoice_cache[key] = result
-            if len(_invoice_cache) > 4096:
-                _invoice_cache.popitem(last=False)
-        return result
+        version = invoice_version_key(drive_id, item_id, etag)
+        if expected_version is not None and version != expected_version:
+            raise HTTPException(status.HTTP_409_CONFLICT, "Die PDF-Datei wurde zwischenzeitlich geändert.")
+
+        def load_pdf() -> bytes:
+            return self._read_pdf_snapshot(drive_id, folder_item_id, item_id, item, etag)["content"]
+
+        if self.db is None:
+            return invoice_status(load_pdf())
+        return get_or_scan_invoice(self.db, version, load_pdf)
 
     def read_pdf_from_folder(
         self,

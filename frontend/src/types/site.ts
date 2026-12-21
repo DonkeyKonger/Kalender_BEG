@@ -164,6 +164,8 @@ export type ProjectFolderDocumentItem = {
   web_url: string | null;
   size: number | null;
   created_date_time: string | null;
+  invoice_version?: string | null;
+  is_einvoice?: boolean | null;
   last_modified_date_time: string | null;
   mime_type: string | null;
   file_extension: string | null;

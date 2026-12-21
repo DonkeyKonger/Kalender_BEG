@@ -110,6 +110,11 @@ from app.services.project_folder_template import standard_child_keys_by_name
 from app.services.project_photo_pdf_service import ProjectPhotoPdfService
 from app.services.project_manager_service import ProjectManagerService
 from app.services.pdf_invoice import invoice_status
+from app.services.project_pdf_invoice_cache import (
+    attach_invoice_statuses,
+    get_or_scan_invoice,
+    invoice_version_key,
+)
 from app.services.project_pdf_editor import render_pdf, render_pdf_with_attachments, split_pdf
 from app.services.project_storage_service import ProjectStorageService
 from app.services.site_service import SiteService
@@ -320,6 +325,7 @@ def list_project_folder_documents(
             folder_key=folder.folder_key,
             items=items,
         )
+    attach_invoice_statuses(db, items)
     return ProjectFolderDocumentList(
         folder_key=folder.folder_key,
         folder_name=folder.name,
@@ -352,6 +358,7 @@ def list_project_folder_item_children(
             folder_key=folder.folder_key,
             items=items,
         )
+    attach_invoice_statuses(db, items)
     return ProjectFolderDocumentList(
         folder_key=folder.folder_key,
         folder_name=folder.name,
@@ -516,13 +523,15 @@ def get_project_folder_invoice_status(
     site_id: int,
     folder_key: str,
     item_id: str,
+    version: str | None = None,
     current_user: User = Depends(CAN_FOLDER_READ),
     db: Session = Depends(get_db),
 ) -> dict[str, bool | None]:
     folder = ProjectFolderService(db).get_project_folder_for_site_by_key(
         site_id, folder_key, current_user
     )
-    result = ProjectStorageService().pdf_invoice_status(
+    result = ProjectStorageService(db=db).pdf_invoice_status(
+        expected_version=version,
         drive_id=folder.external_drive_id,
         folder_item_id=folder.external_item_id,
         item_id=item_id,
@@ -547,7 +556,9 @@ def get_project_folder_pdf(
         item_id=item_id,
     )
     base_pdf, annotations = split_pdf(snapshot["content"])
-    return _pdf_viewer_response(snapshot["etag"], annotations, base_pdf)
+    version = invoice_version_key(folder.external_drive_id, item_id, snapshot["etag"])
+    is_einvoice = get_or_scan_invoice(db, version, lambda: snapshot["content"])
+    return _pdf_viewer_response(snapshot["etag"], annotations, base_pdf, is_einvoice)
 
 
 @router.put(
@@ -685,7 +696,8 @@ def get_project_folder_pdf_version(
         version_id=version_id,
     )
     base_pdf, annotations = split_pdf(snapshot["content"])
-    return _pdf_viewer_response(snapshot["etag"], annotations, base_pdf)
+    # The eTag in a history response identifies the current file, not the old bytes.
+    return _pdf_viewer_response(snapshot["etag"], annotations, base_pdf, invoice_status(base_pdf))
 
 
 @router.post(
@@ -806,10 +818,10 @@ def _thumbnail_response(path: Path) -> FileResponse:
 
 
 def _pdf_viewer_response(
-    etag: str, annotations: list[dict], base_pdf: bytes
+    etag: str, annotations: list[dict], base_pdf: bytes, is_einvoice: bool | None
 ) -> Response:
     metadata = json.dumps(
-        {"etag": etag, "annotations": annotations, "is_einvoice": invoice_status(base_pdf)},
+        {"etag": etag, "annotations": annotations, "is_einvoice": is_einvoice},
         ensure_ascii=False,
         separators=(",", ":"),
     ).encode("utf-8")

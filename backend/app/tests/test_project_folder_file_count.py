@@ -30,7 +30,7 @@ def path(item):
     return f"/drives/drive/items/{item}/children?$select=id,file,folder,remoteItem"
 
 
-LIST_PATH = "/drives/drive/items/sub/children?$select=id,name,webUrl,size,createdDateTime,lastModifiedDateTime,file,folder"
+LIST_PATH = "/drives/drive/items/sub/children?$select=id,name,webUrl,size,eTag,createdDateTime,lastModifiedDateTime,file,folder"
 
 
 def test_document_browser_lists_subfolders_and_files_after_the_first_page():

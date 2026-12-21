@@ -41,3 +41,10 @@ class ProjectFolderDocumentCaption(TimestampMixin, Base):
     folder_key: Mapped[str] = mapped_column(String(80), nullable=False)
     external_item_id: Mapped[str] = mapped_column(String(255), nullable=False)
     caption: Mapped[str | None] = mapped_column(String(500))
+
+
+class ProjectPdfInvoiceStatus(Base):
+    __tablename__ = "project_pdf_invoice_status"
+
+    version_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    is_einvoice: Mapped[bool] = mapped_column(Boolean, nullable=False)
