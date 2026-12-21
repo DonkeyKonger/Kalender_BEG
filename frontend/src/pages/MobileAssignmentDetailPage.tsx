@@ -1,3 +1,4 @@
+import { ProjectPdfIcon } from "../components/ProjectPdfIcon";
 import { MobileMeasurementAreaLabel } from "../components/MobileMeasurementAreaLabel";
 import { usesMeasurementTable } from "../lib/mobileMeasurementDevice";
 import {
@@ -4130,6 +4131,8 @@ function MobileProjectFoldersPanel({ assignment, onBack }: { assignment: MobileA
         {openError ? <div className="form-error">{openError}</div> : null}
         {documentPreview ? (
           <MobileDocumentPreview
+            siteId={assignment.site.id}
+            folderKey={selectedFolder.folder_key}
             preview={documentPreview}
             isDownloading={downloadingItemId === documentPreview.item.id}
             downloadError={openError}
@@ -4185,12 +4188,14 @@ function MobileProjectFoldersPanel({ assignment, onBack }: { assignment: MobileA
 }
 
 function MobileDocumentPreview({
-  preview,
+  siteId, folderKey, preview,
   isDownloading,
   downloadError,
   onClose,
   onDownload,
 }: {
+  siteId: number;
+  folderKey: string;
   preview: MobileDocumentPreviewState;
   isDownloading: boolean;
   downloadError: string | null;
@@ -4217,7 +4222,7 @@ function MobileDocumentPreview({
         </button>
         <div>
           <span>{documentKindLabel(preview.kind)}</span>
-          <h3>{preview.item.name}</h3>
+          <h3><ProjectPdfIcon siteId={siteId} folderKey={folderKey} item={preview.item} />{preview.item.name}</h3>
           <p>{formatProjectDocumentMeta(preview.item, { includeFallbackType: false })}</p>
         </div>
       </div>

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections import OrderedDict
+from threading import Lock
 import logging
 import re
 from collections.abc import Iterator
@@ -22,6 +24,7 @@ from app.services.microsoft_graph_client import (
     MicrosoftGraphConfigError,
     MicrosoftGraphRequestError,
 )
+from app.services.pdf_invoice import invoice_status, verify_pdf_restore
 from app.services.project_folder_template import (
     CURRENT_PROJECT_FOLDER_STRUCTURE_VERSION,
     LEGACY_PROJECT_FOLDER_STRUCTURE_VERSION,
@@ -45,6 +48,11 @@ MATERIAL_ORDER_TEMPLATE_RESOURCE = (
 EXTRA_WORK_ARCHIVE_FOLDER_KEY = "zusatzauftraege"
 
 LOGGER = logging.getLogger(__name__)
+
+
+# Cache only the classification of an exact Graph version, never file contents.
+_invoice_cache: OrderedDict[tuple[str, str, str], bool | None] = OrderedDict()
+_invoice_cache_lock = Lock()
 
 
 class ProjectStorageService:
@@ -691,6 +699,28 @@ class ProjectStorageService:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Ordner können nicht heruntergeladen werden.")
         return _document_item(drive_item)
 
+    def pdf_invoice_status(
+        self, *, drive_id: str | None, folder_item_id: str | None, item_id: str
+    ) -> bool | None:
+        drive_id, folder_item_id = self._require_pdf_storage(drive_id, folder_item_id)
+        # Recheck folder membership and version even for cached results.
+        item = self._get_pdf_drive_item(
+            drive_id=drive_id, root_folder_item_id=folder_item_id, item_id=item_id
+        )
+        etag = _require_pdf_item(item)
+        key = (drive_id, item_id, etag)
+        with _invoice_cache_lock:
+            if key in _invoice_cache:
+                _invoice_cache.move_to_end(key)
+                return _invoice_cache[key]
+        snapshot = self._read_pdf_snapshot(drive_id, folder_item_id, item_id, item, etag)
+        result = invoice_status(snapshot["content"])
+        with _invoice_cache_lock:
+            _invoice_cache[key] = result
+            if len(_invoice_cache) > 4096:
+                _invoice_cache.popitem(last=False)
+        return result
+
     def read_pdf_from_folder(
         self,
         *,
@@ -708,6 +738,12 @@ class ProjectStorageService:
             item_id=item_id,
         )
         etag = _require_pdf_item(item, expected_etag=expected_etag)
+        return self._read_pdf_snapshot(drive_id, folder_item_id, item_id, item, etag, version_id)
+
+    def _read_pdf_snapshot(
+        self, drive_id: str, folder_item_id: str, item_id: str, item: dict[str, Any],
+        etag: str, version_id: str | None = None,
+    ) -> dict[str, Any]:
         encoded_drive_id = quote(drive_id, safe="")
         encoded_item_id = quote(item_id, safe="")
         content_path = f"/drives/{encoded_drive_id}/items/{encoded_item_id}"
@@ -827,6 +863,13 @@ class ProjectStorageService:
             version_id=version_id,
             expected_etag=expected_etag,
         )
+        current = self.read_pdf_from_folder(
+            drive_id=drive_id,
+            folder_item_id=folder_item_id,
+            item_id=item_id,
+            expected_etag=expected_etag,
+        )
+        verify_pdf_restore(current["content"], historical["content"])
         return self.save_pdf_to_folder(
             drive_id=drive_id,
             folder_item_id=folder_item_id,

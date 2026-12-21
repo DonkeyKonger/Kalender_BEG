@@ -23,6 +23,8 @@ from pypdf.generic import (
 )
 from reportlab.pdfbase import pdfmetrics
 
+from app.services.pdf_invoice import protected_files, verify_embedded_files
+
 
 _PRODUCER = "Kalender_BEG_2027/project-pdf-editor"
 _FORMAT_VERSION = 1
@@ -164,12 +166,14 @@ def render_pdf(
     if _is_signed(reader):
         raise _conflict("Signierte PDF-Dateien dürfen nicht verändert werden.")
 
+    original = protected_files(reader)
     writer = _clone_writer([reader], for_rendering=True)
     _remove_beg_annotations(writer)
     _apply_page_layout(writer, normalized_layout)
     geometries = [_page_geometry(page) for page in writer.pages]
     _render_current_annotations(writer, normalized, flatten, geometries)
-    return _write_output(writer, "Die PDF-Datei konnte nicht gespeichert werden.")
+    output = _write_output(writer, "Die PDF-Datei konnte nicht gespeichert werden.")
+    return verify_embedded_files(original, output)
 
 
 def render_pdf_with_attachments(
@@ -231,6 +235,16 @@ def render_pdf_with_attachments(
         annotations,
         total_pages - len(deleted),
     )
+    original = protected_files(readers[0])
+    for attachment in readers[1:]:
+        files = protected_files(attachment)
+        if files.links:
+            reason = (
+                "Bitte die E-Rechnung zuerst öffnen und die andere PDF anhängen."
+                if files.is_invoice else
+                "Bitte die PDF mit eingebetteten Dateien zuerst öffnen."
+            )
+            raise _conflict(f"Beim Anhängen würden eingebettete Dateien verloren gehen. {reason}")
     writer = _clone_writer(readers, for_rendering=True)
     _remove_beg_annotations(writer)
 
@@ -264,7 +278,8 @@ def render_pdf_with_attachments(
         _apply_page_layout(writer, normalized_layout)
         geometries = [_page_geometry(page) for page in writer.pages]
     _render_current_annotations(writer, normalized, flatten, geometries)
-    return _write_output(writer, "Die PDF-Dateien konnten nicht gespeichert werden.")
+    output = _write_output(writer, "Die PDF-Dateien konnten nicht gespeichert werden.")
+    return verify_embedded_files(original, output)
 
 
 def _validate_render_arguments(

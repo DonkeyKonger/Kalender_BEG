@@ -1,3 +1,4 @@
+import { ProjectPdfIcon } from "../ProjectPdfIcon";
 import { useEffect, useState } from "react";
 import { ArrowLeft, Building2, Check, ChevronDown, ChevronRight, CopyPlus, Download, File, FileText, Folder, LoaderCircle, RefreshCw, Search, X } from "lucide-react";
 import { api } from "../../lib/api";
@@ -148,7 +149,7 @@ export function PdfFileBrowser({ active, busy, onOpen, onAppend, onClose }: Prop
             if (current) return onClose();
             if (site) onOpen(browserDocument(active.userId, site, path, file));
           }}>
-            <FileText />
+            <ProjectPdfIcon siteId={siteId} folderKey={folderKey} item={file}><FileText /></ProjectPdfIcon>
             <FileLabel file={file} current={current} />
             {current && <Check />}
           </button>

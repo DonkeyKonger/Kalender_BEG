@@ -109,6 +109,7 @@ from app.services.project_folder_service import ProjectFolderService, role_can_a
 from app.services.project_folder_template import standard_child_keys_by_name
 from app.services.project_photo_pdf_service import ProjectPhotoPdfService
 from app.services.project_manager_service import ProjectManagerService
+from app.services.pdf_invoice import invoice_status
 from app.services.project_pdf_editor import render_pdf, render_pdf_with_attachments, split_pdf
 from app.services.project_storage_service import ProjectStorageService
 from app.services.site_service import SiteService
@@ -510,6 +511,25 @@ def get_project_folder_document_content(
     )
 
 
+@router.get("/{site_id}/documents/folders/{folder_key}/items/{item_id}/pdf/invoice-status")
+def get_project_folder_invoice_status(
+    site_id: int,
+    folder_key: str,
+    item_id: str,
+    current_user: User = Depends(CAN_FOLDER_READ),
+    db: Session = Depends(get_db),
+) -> dict[str, bool | None]:
+    folder = ProjectFolderService(db).get_project_folder_for_site_by_key(
+        site_id, folder_key, current_user
+    )
+    result = ProjectStorageService().pdf_invoice_status(
+        drive_id=folder.external_drive_id,
+        folder_item_id=folder.external_item_id,
+        item_id=item_id,
+    )
+    return {"is_einvoice": result}
+
+
 @router.get("/{site_id}/documents/folders/{folder_key}/items/{item_id}/pdf")
 def get_project_folder_pdf(
     site_id: int,
@@ -789,7 +809,7 @@ def _pdf_viewer_response(
     etag: str, annotations: list[dict], base_pdf: bytes
 ) -> Response:
     metadata = json.dumps(
-        {"etag": etag, "annotations": annotations},
+        {"etag": etag, "annotations": annotations, "is_einvoice": invoice_status(base_pdf)},
         ensure_ascii=False,
         separators=(",", ":"),
     ).encode("utf-8")

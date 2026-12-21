@@ -4,7 +4,7 @@ import type { Annotation } from "./annotations";
 import type { PageEntry } from "./pageLayout";
 import type { PdfAttachment } from "./pdfAttachments";
 
-export type PdfSource = { data: Uint8Array<ArrayBuffer>; etag: string; annotations: Annotation[] };
+export type PdfSource = { isEinvoice?: boolean | null; data: Uint8Array<ArrayBuffer>; etag: string; annotations: Annotation[] };
 export type Version = { id: string; modified: string | null; author: string | null; current: boolean };
 type Saved = { etag: string; item: ProjectFolderDocumentItem };
 type PageChanges = { basePages: number; files: PdfAttachment[]; pageLayout?: PageEntry[]; deletedPages?: number[] };
@@ -41,7 +41,10 @@ export function decodeSource(bytes: Uint8Array<ArrayBuffer>): PdfSource {
   if (!Array.isArray(meta.annotations) || typeof meta.etag !== "string") {
     throw new Error("Die PDF-Version konnte nicht bestimmt werden.");
   }
-  return { data: bytes.subarray(separator + 1), etag: meta.etag, annotations: meta.annotations };
+  return {
+    data: bytes.subarray(separator + 1), etag: meta.etag, annotations: meta.annotations,
+    isEinvoice: meta.is_einvoice === null ? null : meta.is_einvoice === true,
+  };
 }
 
 export function projectPdfApi(siteId: number, folderKey: string, itemId: string) {

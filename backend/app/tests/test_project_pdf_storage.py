@@ -243,7 +243,11 @@ def test_history_includes_oldest_version_across_pages_but_write_check_only_loads
 
 
 def test_restore_reads_version_then_replaces_current_item_with_if_match():
+    from app.tests.test_project_pdf_routes import blank_pdf
+
     graph = PdfGraph()
+    old = blank_pdf(1)
+    graph.get_content = lambda path: (old if "/versions/" in path else blank_pdf(2), "application/pdf")
     result = service(graph).restore_pdf_version(
         drive_id="drive-1",
         folder_item_id="folder-1",
@@ -252,5 +256,5 @@ def test_restore_reads_version_then_replaces_current_item_with_if_match():
         expected_etag='"v1"',
     )
     assert result["item"]["id"] == "pdf-1"
-    assert graph.puts[0][1] == b"%PDF-old"
+    assert graph.puts[0][1] == old
     assert graph.puts[0][3] == '"v1"'

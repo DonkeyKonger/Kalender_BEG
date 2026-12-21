@@ -31,16 +31,21 @@ async function openFile(file: File, pdfjs: PdfJs, worker: PDFWorker): Promise<Pd
     throw new Error("„" + file.name + "“ ist keine gültige PDF-Datei.");
   }
   const task = pdfjs.getDocument({ data, worker });
+  const embedded = new Error("„" + file.name + "“ enthält eingebettete Dateien. Bitte diese PDF zuerst öffnen und die andere PDF anhängen.");
   const encrypted = new Error("„" + file.name + "“ ist verschlüsselt und kann nicht angehängt werden.");
   try {
     const document = await task.promise;
-    const { info } = await document.getMetadata();
+    const { info, metadata } = await document.getMetadata();
     if ("EncryptFilterName" in info && info.EncryptFilterName) throw encrypted;
+    const files = await document.getAttachments();
+    if ((files && Object.keys(files).length) || metadata?.get("fx:documentfilename") ||
+        metadata?.get("zf:documentfilename")) throw embedded;
     const first = await document.getPage(1);
     const { width, height } = first.getViewport({ scale: 1 });
     return { file, document, pdfjs, firstSize: { width, height } };
   } catch (error) {
     void task.destroy();
+    if (error === embedded) throw embedded;
     if (error === encrypted || (error instanceof Error && error.name === "PasswordException")) throw encrypted;
     throw new Error("„" + file.name + "“ konnte nicht als PDF gelesen werden.");
   }

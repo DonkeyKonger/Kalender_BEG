@@ -1,3 +1,4 @@
+import { ProjectPdfIcon } from "../components/ProjectPdfIcon";
 import { ProjectNoteDeleteButton } from "../components/ProjectNoteDeleteButton";
 import { ProjectFolderCreateDialog } from "../components/ProjectFolderCreateDialog";
 import { MaterialOrderDialog } from "../components/MaterialOrderDialog";
@@ -3267,7 +3268,9 @@ function ProjectFolderDocumentBrowser({
                           ) : null}
                         </span>
                       ) : null}
-                      <DocumentTypeIcon item={item} />
+                      <ProjectPdfIcon siteId={siteId} folderKey={folder.folder_key} item={item} size={20}>
+                        <DocumentTypeIcon item={item} />
+                      </ProjectPdfIcon>
                       <ProjectDocumentFilename name={item.name}
                         editable={canDeleteDocuments && !item.is_folder && Boolean(item.id) && deletingItemId !== item.id}
                         onRename={(name) => handleRename(item, name)} />

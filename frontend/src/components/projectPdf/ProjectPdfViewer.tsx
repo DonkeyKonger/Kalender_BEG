@@ -630,7 +630,7 @@ function PdfEditor({ state, focusTab, requested, onConsume, onChange, onWindowRe
     }}>
     <div inert={busy} className="pp-bars">
       <PdfToolbar dirty={dirty} busy={busy} ready={!!source && !!count} preview={!!preview}
-        tabs={<PdfTabs state={state} dirty={dirty} onSelect={selectTab} onClose={dismissTab}
+        tabs={<PdfTabs state={state} activeInvoice={(preview?.file ?? source)?.isEinvoice} dirty={dirty} onSelect={selectTab} onClose={dismissTab}
           onAdd={() => { setVersionsOpen(false); setFilesOpen(true); }} />}
         canUndo={canEdit && !edit.draft && !!edit.undo.length} canRedo={canEdit && !edit.draft && !!edit.redo.length}
         onUndo={() => setEdit(historyStep(edit, "undo"))} onRedo={() => setEdit(historyStep(edit, "redo"))}

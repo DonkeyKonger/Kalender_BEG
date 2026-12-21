@@ -169,6 +169,7 @@ def test_pdf_viewer_route_requires_office_site_write_access(
         assert json.loads(metadata) == {
             "etag": '"current"',
             "annotations": [{"source": "%PDF-annotated"}],
+            "is_einvoice": None,
         }
         assert base_pdf == b"%PDF-base"
         assert folder_calls == [(7, "dokumentation", role)]
@@ -799,6 +800,7 @@ def test_real_editor_round_trip_is_exposed_in_binary_api_body(monkeypatch):
     metadata_bytes, base_pdf = viewed.content.split(b"\n", 1)
     assert json.loads(metadata_bytes) == {
         "etag": '"current"',
+        "is_einvoice": False,
         "annotations": [annotation],
     }
     assert base_pdf.startswith(b"%PDF-")

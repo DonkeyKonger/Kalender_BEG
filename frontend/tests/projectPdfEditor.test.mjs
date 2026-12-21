@@ -988,6 +988,13 @@ test("draft completion adds, edits and rejects overflowing notes without corrupt
   );
 });
 
+test("only explicit invoice detection marks the opened PDF version", () => {
+  for (const flag of [true, false, undefined, "true", null]) {
+    const source = apiModule.decodeSource(encodedSource({ etag: "v", annotations: [], is_einvoice: flag }));
+    assert.equal(Boolean(source.isEinvoice), flag === true);
+  }
+});
+
 test("PDF source decoding retains binary bytes and rejects incomplete metadata", () => {
   const annotation = { kind: "highlight", page: 1, color: "#ff0", rects: [] };
   const bytes = encodedSource({ etag: "etag-7", annotations: [annotation] }, [1, 2, 3, 4]);

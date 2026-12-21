@@ -1451,6 +1451,13 @@ export const api = {
     );
   },
 
+  projectPdfInvoiceStatus(siteId: number, folderKey: string, itemId: string, signal: AbortSignal) {
+    return request<{ is_einvoice: boolean | null }>(
+      `/sites/${siteId}/documents/folders/${encodeURIComponent(folderKey)}/items/${encodeURIComponent(itemId)}/pdf/invoice-status`,
+      { signal, cache: "no-store" },
+    );
+  },
+
   async downloadProjectFolderDocument(
     siteId: number,
     folderKey: string,

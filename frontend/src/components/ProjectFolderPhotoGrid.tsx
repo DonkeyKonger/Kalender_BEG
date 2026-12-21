@@ -1,3 +1,4 @@
+import { ProjectPdfIcon } from "./ProjectPdfIcon";
 import { Download, ExternalLink, FileText, Folder, X } from "lucide-react";
 import type { HTMLAttributes } from "react";
 import { getProjectDocumentKind } from "../lib/projectFiles";
@@ -51,7 +52,9 @@ export function ProjectFolderPhotoGrid({ siteId, folderKey, items, sort, onSort,
           {isPhoto ? <MobileFolderPhotoTile siteId={siteId} folderKey={folderKey} item={item}
             className="project-photo-preview" isOpening={openingItemId === item.id} onOpen={() => void onOpen(item)} />
             : <button type="button" className="project-photo-document-icon" onClick={() => void onOpen(item)}
-                disabled={openingItemId === item.id} aria-label={`Datei öffnen: ${item.name}`}><FileText size={24} aria-hidden="true" /></button>}
+                disabled={openingItemId === item.id} aria-label={`Datei öffnen: ${item.name}`}><ProjectPdfIcon siteId={siteId} folderKey={folderKey} item={item} size={24}>
+                  <FileText size={24} aria-hidden="true" />
+                </ProjectPdfIcon></button>}
           <div className="project-photo-caption">
             <div className="project-document-name-cell">
               <ProjectDocumentFilename name={item.name} editable={canEdit && Boolean(item.id) && deletingItemId !== item.id}

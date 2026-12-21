@@ -90,7 +90,7 @@ html:has(.project-pdf-viewer[open]) { overflow: hidden; }
   padding: 8px;
 }
 .project-pdf-viewer .pp-title .pp-tab-menu .pp-menu button:is(:hover, [aria-current=true]) { background: #e6f0ff; }
-.pp-tab-menu .pp-menu button span:first-of-type { flex: 1; }
+.pp-tab-menu .pp-menu button > span:not([role]):not(.pp-edited) { flex: 1; }
 .pp-tab-menu .pp-menu svg { color: #d34b49; }
 .pp-spacer { flex: 1; }
 .pp-title i, .pp-tools i { background: var(--pp-border); flex: 0 0 1px; height: 20px; margin: 0 6px; }

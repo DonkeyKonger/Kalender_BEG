@@ -1,3 +1,4 @@
+import { ProjectPdfIcon } from "./ProjectPdfIcon";
 import { Fragment } from "react";
 import {
   ArrowUpRight, CalendarDays, ChevronRight, ClipboardList, DraftingCompass, FileText,
@@ -64,6 +65,9 @@ function FolderPreviewTile({ siteId, folderKey, item, kind, isOpening, onOpen }:
           </>
         )}
       </span>
+      {kind === "pdf" && <span className="mobile-pdf-tile-status">
+        <ProjectPdfIcon siteId={siteId} folderKey={folderKey} item={item} size={18} />
+      </span>}
       <FileLabel item={item} />
     </button>
   );
@@ -129,7 +133,11 @@ export function MobileFolderContents({ siteId, folderKey, items, openingItemId, 
               return (
                 <button className="mobile-folder-card mobile-folder-file" key={item.id} type="button"
                   disabled={isOpening} onClick={() => onOpenDocument(item)}>
-                  <span className="mobile-folder-icon" data-kind={kind}><Icon aria-hidden="true" size={20} /></span>
+                  <span className="mobile-folder-icon" data-kind={kind}>
+                    <ProjectPdfIcon siteId={siteId} folderKey={folderKey} item={item} size={20}>
+                      <Icon aria-hidden="true" size={20} />
+                    </ProjectPdfIcon>
+                  </span>
                   <FileLabel item={item} />
                   <ArrowUpRight className="mobile-folder-chevron" aria-hidden="true" size={17} />
                 </button>

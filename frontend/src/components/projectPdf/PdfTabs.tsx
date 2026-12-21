@@ -1,3 +1,4 @@
+import { InvoiceShield } from "../ProjectPdfIcon";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { FileText, Plus, X } from "lucide-react";
 import { documentKey, tabChanged, tabLocation, type PdfWindowState } from "./pdfWindow";
@@ -6,12 +7,13 @@ import { Popover } from "./PdfToolbar";
 type Props = {
   state: PdfWindowState;
   dirty: boolean;
+  activeInvoice?: boolean | null;
   onSelect: (index: number, keyboard?: boolean) => void;
   onClose: (index: number, keyboard?: boolean) => void;
   onAdd: () => void;
 };
 
-export function PdfTabs({ state: { tabs, active }, dirty, onSelect, onClose, onAdd }: Props) {
+export function PdfTabs({ state: { tabs, active }, activeInvoice, dirty, onSelect, onClose, onAdd }: Props) {
   const list = useRef<HTMLDivElement>(null);
   const [overflow, setOverflow] = useState(false);
   useEffect(() => {
@@ -23,6 +25,16 @@ export function PdfTabs({ state: { tabs, active }, dirty, onSelect, onClose, onA
     observer.observe(strip);
     return () => observer.disconnect();
   }, [active, tabs.length]);
+
+  function isInvoice(index: number) {
+    const snapshot = tabs[index].snapshot;
+    return index === active ? activeInvoice : (snapshot?.preview?.file ?? snapshot?.source)?.isEinvoice;
+  }
+
+  function icon(index: number, dark = false) {
+    const status = isInvoice(index);
+    return status === true || status === null ? <InvoiceShield status={status} dark={dark} /> : <FileText />;
+  }
 
   function keyDown(event: KeyboardEvent, index: number) {
     let next: number;
@@ -50,13 +62,17 @@ export function PdfTabs({ state: { tabs, active }, dirty, onSelect, onClose, onA
         const { item } = tab.document;
         const selected = index === active;
         const changed = selected ? dirty : tabChanged(tab);
+        const description = [
+          isInvoice(index) && "E-Rechnung",
+          changed && "Ungespeicherte Änderungen",
+        ].filter(Boolean).join(", ");
         const title = tabLocation(tab.document) + " / " + item.name;
         return <div key={documentKey(tab.document)} className={"pp-tab" + (selected ? " is-current" : "")}
           onAuxClick={event => { if (event.button === 1) onClose(index); }}>
           <button type="button" role="tab" aria-selected={selected} tabIndex={selected ? 0 : -1}
-            title={title} aria-label={item.name} aria-description={changed ? "Ungespeicherte Änderungen" : undefined}
+            title={title} aria-label={item.name} aria-description={description || undefined}
             onKeyDown={event => keyDown(event, index)} onClick={() => onSelect(index)}>
-            <FileText /><span className="pp-tab-name">{item.name}</span>
+            {icon(index, true)}<span className="pp-tab-name">{item.name}</span>
             {changed && <span className="pp-edited" title="Ungespeicherte Änderungen" />}
           </button>
           <button type="button" className="pp-tab-close" title="Tab schließen"
@@ -68,7 +84,7 @@ export function PdfTabs({ state: { tabs, active }, dirty, onSelect, onClose, onA
     {overflow && <Popover name="tab-menu" label="Alle offenen PDFs" content={null}>
       {tabs.map((tab, index) => <button key={documentKey(tab.document)} type="button" aria-current={index === active}
         onClick={() => onSelect(index)}>
-        <FileText />
+        {icon(index)}
         <span>{tab.document.item.name}<small>{tabLocation(tab.document)}</small></span>
         {(index === active ? dirty : tabChanged(tab)) && <span className="pp-edited" title="Ungespeicherte Änderungen" />}
       </button>)}
