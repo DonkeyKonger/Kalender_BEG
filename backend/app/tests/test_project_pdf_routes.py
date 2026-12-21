@@ -105,7 +105,10 @@ class RouteStorage:
         item_id = "copy-1" if kwargs["flatten"] else kwargs["item_id"]
         return {
             "etag": '"saved"',
-            "item": {"id": item_id, "name": "Plan_fest.pdf" if kwargs["flatten"] else "Plan.pdf"},
+            "item": {
+                "id": item_id,
+                "name": "Plan_Sicherheitskopie.pdf" if kwargs["flatten"] else "Plan.pdf",
+            },
         }
 
     def list_pdf_versions(self, **kwargs):
@@ -244,6 +247,7 @@ def test_pdf_update_passes_current_bytes_annotations_etag_and_flatten_mode(
     assert commits == ([True] if flatten else [])
     assert invalidations == ([7] if flatten else [])
     assert response.json()["item"]["id"] == ("copy-1" if flatten else "pdf-1")
+    assert response.json()["item"]["name"] == ("Plan_Sicherheitskopie.pdf" if flatten else "Plan.pdf")
 
 
 def test_pdf_update_passes_strict_page_layout_and_annotation_view_rotation(monkeypatch):

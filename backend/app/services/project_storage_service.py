@@ -39,6 +39,7 @@ PROJECT_FOLDER_STATUS_CREATED = "created"
 PROJECT_FOLDER_STATUS_ERROR = "error"
 PROJECT_FOLDER_ARCHIVE_FOLDER_NAME = "Archiv"
 MAX_PROJECT_FOLDER_NAME_LENGTH = 120
+MAX_PROJECT_FILE_NAME_LENGTH = 255
 MATERIAL_ORDER_FOLDER_KEY = "lagerbestellungen"
 MATERIAL_ORDER_TEMPLATE_FILENAME = "Materialschein_Formular_Master.pdf"
 MATERIAL_ORDER_TEMPLATE_RESOURCE = (
@@ -997,12 +998,11 @@ class ProjectStorageService:
             )
         }
         source_name = str(source_item.get("name") or "Dokument.pdf")
-        stem = Path(source_name).stem[:120] or "Dokument"
-        stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
-        base = f"{stem}_fest_{stamp}"
+        stem = Path(source_name).stem or "Dokument"
         for counter in range(1, 1000):
-            suffix = "" if counter == 1 else f"_{counter}"
-            candidate = f"{base}{suffix}.pdf"
+            number = "" if counter == 1 else f"_{counter}"
+            suffix = f"_Sicherheitskopie{number}.pdf"
+            candidate = stem[: MAX_PROJECT_FILE_NAME_LENGTH - len(suffix)] + suffix
             if candidate.casefold() in existing_names:
                 continue
             path = (

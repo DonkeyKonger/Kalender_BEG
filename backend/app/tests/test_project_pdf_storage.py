@@ -178,10 +178,18 @@ def test_original_is_not_changed_when_version_history_is_unavailable():
     assert graph.puts == []
 
 
-def test_flatten_creates_race_safe_unique_copy_in_actual_subfolder_without_versions():
+@pytest.mark.parametrize(
+    "filename,expected",
+    [
+        ("2. Teilrechnung_1260598.pdf", "2. Teilrechnung_1260598_Sicherheitskopie.pdf"),
+        ("Pläne & Maße.V2.PDF", "Pläne & Maße.V2_Sicherheitskopie.pdf"),
+        ("A" * 150 + ".pdf", "A" * 150 + "_Sicherheitskopie.pdf"),
+        ("B" * 251 + ".pdf", "B" * (255 - len("_Sicherheitskopie.pdf")) + "_Sicherheitskopie.pdf"),
+    ],
+)
+def test_flatten_names_copy_after_source(filename, expected):
     graph = PdfGraph()
-    graph.versions_available = False
-    graph.copy_conflicts = 1
+    graph.items["pdf-1"]["name"] = filename
     result = service(graph).save_pdf_to_folder(
         drive_id="drive-1",
         folder_item_id="folder-1",
@@ -190,9 +198,30 @@ def test_flatten_creates_race_safe_unique_copy_in_actual_subfolder_without_versi
         content=b"%PDF-flat",
         flatten=True,
     )
+    assert result["item"]["name"] == expected
+    assert graph.items["pdf-1"]["name"] == filename
+    assert len(graph.puts) == 1
+
+
+def test_flatten_creates_race_safe_unique_copy_in_actual_subfolder_without_versions(monkeypatch):
+    graph = PdfGraph()
+    graph.versions_available = False
+    graph.copy_conflicts = 1
+    storage = service(graph)
+    monkeypatch.setattr(
+        storage, "list_folder_children", lambda **kwargs: [{"name": "plan_sicherheitskopie.PDF"}]
+    )
+    result = storage.save_pdf_to_folder(
+        drive_id="drive-1",
+        folder_item_id="folder-1",
+        item_id="pdf-1",
+        expected_etag='"v1"',
+        content=b"%PDF-flat",
+        flatten=True,
+    )
     assert result["item"]["id"] == "copy-1"
-    assert result["item"]["name"].startswith("Plan_fest_")
-    assert result["item"]["name"].endswith("_2.pdf")
+    assert "Plan_Sicherheitskopie_2.pdf" in graph.puts[0][0]
+    assert result["item"]["name"] == "Plan_Sicherheitskopie_3.pdf"
     assert all("/items/nested-1:/" in call[0] for call in graph.puts)
     assert all(call[4] == "*" and "conflictBehavior=fail" in call[0] for call in graph.puts)
     assert not any("/versions?" in path for path in graph.gets)
