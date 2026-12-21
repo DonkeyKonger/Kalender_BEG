@@ -6,6 +6,8 @@ import { Link, useLocation } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
 import { canEditMainPage } from "../auth/permissions";
 import { DashboardNoteEmployeeSelect, DashboardNoteShareUserSelect } from "../components/DashboardNotePickers";
+import { MobilePlanMatrix } from "../components/MobilePlanMatrix";
+import type { MobileAbsence } from "../lib/mobilePlanMatrix";
 import { absenceTypeLabels, siteStatusLabels } from "../components/StatusBadge";
 import { ApiError, api, type DashboardNote, type DashboardNotePayload, type DashboardNoteUser, type OperationalAbsence } from "../lib/api";
 import {
@@ -43,6 +45,7 @@ import {
   formatDayNumber,
   getDefaultPlanningRange,
   getIsoWeekInfo,
+  getIsoWeekRange,
   getIsoWeekStartDate,
   getLowerSaxonyPublicHolidayMap,
   isWeekendDate,
@@ -276,10 +279,9 @@ export function MatrixPage() {
   ));
   const [matrixSearch, setMatrixSearch] = useState("");
   const isMatrixSearchActive = matrixSearch.trim().length > 0;
-  const dataProjectManagerFilter = isMatrixSearchActive ? "all" : projectManagerFilter;
   const searchScrollRestoreRef = useRef<{ left: number; top: number } | null>(null);
   const [isCompactView, setIsCompactView] = useState(false);
-  const [isYearView, setIsYearView] = useState(false);
+  const [desktopYearView, setIsYearView] = useState(false);
   const [siteInfoDrafts, setSiteInfoDrafts] = useState<Record<number, string>>({});
   const [assignmentDrag, setAssignmentDrag] = useState<AssignmentDragState | null>(null);
   const [assignmentResize, setAssignmentResize] = useState<AssignmentResizeState | null>(null);
@@ -289,8 +291,15 @@ export function MatrixPage() {
   const [isSavingAbsence, setIsSavingAbsence] = useState(false);
   const [isSiteCreateDrawerOpen, setIsSiteCreateDrawerOpen] = useState(false);
   const [siteCreateProjectManagerId, setSiteCreateProjectManagerId] = useState<number | null>(null);
-  const [desktopViewport] = useState(() => window.matchMedia("(min-width: 900px)"));
-  const [isMobileView, setIsMobileView] = useState(() => !desktopViewport.matches);
+  // Wide phones can cross the desktop breakpoint in landscape. Keep them read-only.
+  const [mobileViewport] = useState(() => window.matchMedia(
+    "(max-width: 899px), (pointer: coarse) and (max-width: 1024px) and (max-height: 480px)",
+  ));
+  const [isMobileView, setIsMobileView] = useState(() => mobileViewport.matches);
+  const [mobileDay, setMobileDay] = useState(today);
+  const isYearView = !isMobileView && desktopYearView;
+  // Mobile filters locally so a worker's week includes assignments with other managers.
+  const dataProjectManagerFilter = isMatrixSearchActive || isMobileView ? "all" : projectManagerFilter;
   const matrixIsEditable = !isMobileView && !isYearView && canEditMainPage(user, "calendar");
 
   const clearSelection = useCallback(() => {
@@ -314,8 +323,8 @@ export function MatrixPage() {
 
   useEffect(() => {
     function syncViewport() {
-      setIsMobileView(!desktopViewport.matches);
-      if (desktopViewport.matches) return;
+      setIsMobileView(mobileViewport.matches);
+      if (!mobileViewport.matches) return;
 
       // A rotation or resize must not finish a desktop edit on the next tap.
       if (autosaveRef.current !== null) {
@@ -329,9 +338,9 @@ export function MatrixPage() {
       setAssignmentCollisionNotice(null);
       setIsSiteCreateDrawerOpen(false);
     }
-    desktopViewport.addEventListener("change", syncViewport);
-    return () => desktopViewport.removeEventListener("change", syncViewport);
-  }, [desktopViewport, closeActiveEditor]);
+    mobileViewport.addEventListener("change", syncViewport);
+    return () => mobileViewport.removeEventListener("change", syncViewport);
+  }, [mobileViewport, closeActiveEditor]);
 
   const hasPendingMatrixSave = useMemo(
     () => Object.values(saveStatus).some((status) => status === "dirty" || status === "saving"),
@@ -353,10 +362,13 @@ export function MatrixPage() {
     || savingStatusSiteId !== null
     || hasPendingMatrixSave,
   );
-  const activeRange = useMemo(
-    () => isYearView ? getYearPlanningRange(today) : defaultRange,
-    [defaultRange, isYearView, today],
-  );
+  const activeRange = useMemo(() => {
+    if (isMobileView) {
+      const { isoYear, week } = getIsoWeekInfo(mobileDay);
+      return getIsoWeekRange(isoYear, week);
+    }
+    return isYearView ? getYearPlanningRange(today) : defaultRange;
+  }, [defaultRange, isMobileView, isYearView, mobileDay, today]);
   const dayColumnWidth = matrixDayColumnWidth(isCompactView);
   const selectedCellRange = useMemo(() => {
     if (!matrix || !selectionStartCell || !selectionEndCell) {
@@ -421,6 +433,15 @@ export function MatrixPage() {
     matrixVersionRef.current = null;
     hasDeferredMatrixRefreshRef.current = false;
   }, []);
+
+  // Discard pending responses when switching weeks or crossing the desktop breakpoint.
+  const mobileWeekStart = isMobileView ? activeRange.start : null;
+  useLayoutEffect(() => {
+    invalidateMatrixDataContext();
+    setIsLoading(true);
+    setMatrix(null);
+    rangeScrollKeyRef.current = null;
+  }, [invalidateMatrixDataContext, mobileWeekStart]);
 
   const applyOperationalAbsenceData = useCallback((items: OperationalAbsence[]) => {
     setOperationalAbsences(items);
@@ -743,6 +764,10 @@ export function MatrixPage() {
     if (nextFilter === projectManagerFilter) {
       return;
     }
+    if (isMobileView) {
+      setProjectManagerFilter(nextFilter);
+      return;
+    }
     const currentDate = new Date();
     weekResetSequenceRef.current += 1;
     invalidateMatrixDataContext();
@@ -761,7 +786,7 @@ export function MatrixPage() {
       weekStart: getIsoWeekStartDate(currentDate),
     });
     setProjectManagerFilter(nextFilter);
-  }, [clearScheduledMatrixRangeScroll, invalidateMatrixDataContext, projectManagerFilter]);
+  }, [clearScheduledMatrixRangeScroll, invalidateMatrixDataContext, isMobileView, projectManagerFilter]);
 
   const selectProjectManagerFilter = useCallback((nextFilter: string) => {
     initializedProjectManagerFilterUserIdRef.current = user?.id ?? null;
@@ -946,7 +971,7 @@ export function MatrixPage() {
       window.clearTimeout(errorTimeoutRef.current);
       errorTimeoutRef.current = null;
     }
-    if (!error) {
+    if (!error || isMobileView) {
       return undefined;
     }
     errorTimeoutRef.current = window.setTimeout(() => {
@@ -959,7 +984,7 @@ export function MatrixPage() {
         errorTimeoutRef.current = null;
       }
     };
-  }, [error]);
+  }, [error, isMobileView]);
 
   useEffect(() => {
     if (!activeCell) {
@@ -2200,11 +2225,46 @@ export function MatrixPage() {
     return () => window.cancelAnimationFrame(frame);
   }, [isLoading, location.key, navigationTarget, visibleRowGroups]);
 
+  const mobileAbsences = useMemo(() => {
+    const byDate = new Map<string, MobileAbsence[]>();
+    if (isMobileView && matrix) {
+      const days = buildAbsencePlanningItemsByDate(absences, operationalAbsences, matrix.days, peopleById);
+      days.forEach((items, date) => {
+        byDate.set(date, items.map((item): MobileAbsence => item.kind === "classic"
+          ? { personId: item.absence.person_id, name: item.personLabel, type: item.absence.absence_type }
+          : {
+            personId: item.operationalAbsence.project_manager_id, name: item.personLabel, type: "operational",
+            time: item.operationalAbsence.start_time ? formatOperationalAbsenceTimeRange(item.operationalAbsence) : undefined,
+          }));
+      });
+    }
+    return byDate;
+  }, [absences, isMobileView, matrix, operationalAbsences, peopleById]);
+
+  if (isMobileView) {
+    return (
+      <MobilePlanMatrix
+        key={location.key}
+        initialSiteId={navigationTarget?.siteId}
+        matrix={matrix}
+        people={peopleById}
+        absences={mobileAbsences}
+        day={mobileDay}
+        onDayChange={setMobileDay}
+        manager={projectManagerFilter}
+        onManagerChange={selectProjectManagerFilter}
+        loading={isLoading}
+        error={error}
+        onRetry={loadMatrix}
+      />
+    );
+  }
+
   return (
     <section className={["matrix-page", isCompactView ? "is-compact" : "", isYearView ? "is-year-view" : "", isCurrentPlanningOnly ? "is-current-planning" : ""].filter(Boolean).join(" ")}>
       <div className="matrix-toolbar">
         <div>
-          <p className="eyebrow">Planung{isMobileView && " · Nur Ansicht"}</p>
+          <p className="eyebrow">Planung</p>
           <h1>Baustellenkalender</h1>
         </div>
         <div className="matrix-actions">

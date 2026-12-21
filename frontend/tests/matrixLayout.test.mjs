@@ -11,9 +11,10 @@ import { MemoryRouter } from "react-router-dom";
 const page = new URL("../src/pages/MatrixPage.tsx", import.meta.url);
 const compiled = await build({
   stdin: {
-    contents: readFileSync(page, "utf8") + "\nexport { MatrixTable, matrixScrollableDetailsWidth };",
+    contents: readFileSync(page, "utf8") + "\nexport { MatrixTable, matrixScrollableDetailsWidth, MobilePlanMatrix };",
     resolveDir: fileURLToPath(new URL(".", page)), loader: "tsx",
   },
+  loader: { ".css": "empty" },
   bundle: true, write: false, format: "cjs", platform: "node", packages: "external", jsx: "automatic",
   external: ["./SitesPage", "../auth/AuthContext", "../lib/api", "../components/DashboardNotePickers"],
 });
@@ -22,7 +23,7 @@ const module = { exports: {} };
 new Function("require", "module", "window", compiled.outputFiles[0].text)(
   name => name.startsWith(".") ? {} : require(name), module, { getComputedStyle: element => element.style },
 );
-const { MatrixTable, matrixScrollableDetailsWidth } = module.exports;
+const { MatrixTable, matrixScrollableDetailsWidth, MobilePlanMatrix } = module.exports;
 
 test("the normal matrix keeps a dedicated site number, site color and one-line day label", () => {
   const site = { id: 1, site_number: "8007", name: "Klinik", location: "Bremen", color: "#60A5FA", status: "active", open_note_count: 0 };
@@ -95,4 +96,27 @@ test("only unpinned site columns count towards horizontal date offsets", () => {
     const style = { getPropertyValue: key => values[key] + "px" };
     assert.equal(matrixScrollableDetailsWidth({ style }), offset);
   }
+});
+
+test("mobile starts with daily sites, uses separate site numbers and keeps the week read-only", () => {
+  const day = "2026-12-16";
+  const person = { id: 8, display_name: "Monika Klein", person_type: "internal" };
+  const site = { id: 5, site_number: "8007", name: "Klinik", location: "Bremen", color: "#60A5FA" };
+  const props = {
+    day, manager: "all", people: new Map(), loading: false, error: null,
+    matrix: { project_managers: [], rows: [{ site, cells: [{ date: day, assignments: [{ person }] }] }] },
+    absences: new Map([[day, [{ personId: 1, type: "vacation", name: "CE" }]]]),
+  };
+  const daily = renderToStaticMarkup(createElement(MobilePlanMatrix, props));
+  assert.match(daily, /aria-pressed="true">Baustellen/);
+  assert.match(daily, /aria-pressed="false">Monteure/);
+  assert.match(daily, /Nur Ansicht/);
+  assert.match(daily, /mp-number"[^>]*>8007<\/span><span><strong>Klinik/);
+  assert.match(daily, /M\.Klein/);
+  assert.match(daily, /Urlaub<\/b> CE/);
+  assert.equal((daily.match(/aria-pressed="(?:true|false)" aria-(?:current="date" aria-)?label=/g) ?? []).length, 7);
+  const detail = renderToStaticMarkup(createElement(MobilePlanMatrix, { ...props, initialSiteId: site.id }));
+  assert.equal((detail.match(/class="mp-detail"/g) ?? []).length, 7);
+  assert.equal((detail.match(/Kein Einsatz/g) ?? []).length, 6);
+  assert.doesNotMatch(daily + detail, /textarea|contenteditable|draggable|Baustelle hinzufügen|Speichern/i);
 });

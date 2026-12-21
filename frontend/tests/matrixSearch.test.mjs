@@ -78,7 +78,7 @@ test('loaded eight-week range includes previous and future weeks from the first 
 test('page uses the effective PM scope in every fetch and version refresh, and keeps selected PM for clearing', () => {
   const source = readFileSync(new URL('../src/pages/MatrixPage.tsx', import.meta.url), 'utf8');
   assert.equal((source.match(/matrixProjectManagerPersonIdFromFilter\(dataProjectManagerFilter\)/g) ?? []).length, 5);
-  assert.match(source, /dataProjectManagerFilter = isMatrixSearchActive \? "all" : projectManagerFilter/);
+  assert.match(source, /dataProjectManagerFilter = isMatrixSearchActive \|\| isMobileView \? "all" : projectManagerFilter/);
   assert.match(source, /searchMatrixRows\(rows, matrixSearch, people, \{\s*start: matrix\.start_date,\s*end: matrix\.end_date,/);
   assert.doesNotMatch(source, /searchVisibleRange|matrixSearchRangeAtViewport|setSearchVisibleRange/);
   assert.match(source, /key: "search", label: "", rows: matches, showHeading: true/);
