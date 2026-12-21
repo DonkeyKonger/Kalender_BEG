@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, Building2, Check, ChevronDown, ChevronRight, CopyPlus, Download, File, FileText, Folder, LoaderCircle, RefreshCw, Search, X } from "lucide-react";
 import { api } from "../../lib/api";
-import { formatProjectFileSize, getProjectDocumentKind, triggerBrowserDownload } from "../../lib/projectFiles";
+import { formatProjectDocumentUploaded, formatProjectFileSize, getProjectDocumentKind, triggerBrowserDownload } from "../../lib/projectFiles";
 import type { ProjectFolderDocumentItem, SiteSummary } from "../../types/site";
 import { browserDocument, readActiveSites, readFolder, siteLabel, type Entry, type Path, type PdfCopy } from "./pdfFolders";
 import type { PdfDocument } from "./pdfWindow";
@@ -14,6 +14,21 @@ type Props = {
   onAppend?: (source: PdfCopy) => void;
   onClose: () => void;
 };
+
+function FileLabel({ file, current = false }: { file: ProjectFolderDocumentItem; current?: boolean }) {
+  const uploaded = formatProjectDocumentUploaded(file);
+  const details = [formatProjectFileSize(file.size), current && "Geöffnet"].filter(Boolean).join(" · ");
+  const uploadLabel = uploaded ? `Hochgeladen am ${uploaded}` : undefined;
+  return <span>
+    {file.name}
+    {(uploaded || details) && <small>
+      {uploaded && <time dateTime={file.created_date_time ?? undefined} title={uploadLabel} aria-label={uploadLabel}>
+        {uploaded}
+      </time>}
+      {uploaded && details && " · "}{details}
+    </small>}
+  </span>;
+}
 
 export function PdfFileBrowser({ active, busy, onOpen, onAppend, onClose }: Props) {
   const [sites, setSites] = useState<SiteSummary[]>();
@@ -121,10 +136,9 @@ export function PdfFileBrowser({ active, busy, onOpen, onAppend, onClose }: Prop
           <Folder /><span>{name}</span><ChevronRight />
         </button>;
         const pdf = getProjectDocumentKind(file) === "pdf" || /\.pdf$/i.test(name);
-        const size = formatProjectFileSize(file.size);
         if (!pdf) return <button key={id} type="button" title={name + " herunterladen"}
           disabled={!!downloading} onClick={() => void download(file)}>
-          <File /><span>{name}<small>{size}</small></span>
+          <File /><FileLabel file={file} />
           {downloading === id ? <LoaderCircle className="pp-spin" /> : <Download />}
         </button>;
         const folderKey = path[0].id;
@@ -135,7 +149,7 @@ export function PdfFileBrowser({ active, busy, onOpen, onAppend, onClose }: Prop
             if (site) onOpen(browserDocument(active.userId, site, path, file));
           }}>
             <FileText />
-            <span>{name}<small>{[current ? "Geöffnet" : "", size].filter(Boolean).join(" · ")}</small></span>
+            <FileLabel file={file} current={current} />
             {current && <Check />}
           </button>
           <button type="button" className="pp-files-append" disabled={!onAppend}

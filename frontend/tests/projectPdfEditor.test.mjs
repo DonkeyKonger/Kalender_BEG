@@ -81,6 +81,7 @@ const annotations = await importBundle("src/components/projectPdf/annotations.ts
 const measurement = await importBundle("src/components/projectPdf/measurement.ts");
 const editorModule = await importBundle("src/components/projectPdf/editor.ts");
 const apiModule = await importBundle("src/components/projectPdf/projectPdfApi.ts", [apiMockPlugin]);
+const { formatProjectDocumentUploaded } = await importBundle("src/lib/projectFiles.ts");
 const folders = await importBundle("src/components/projectPdf/pdfFolders.ts", [apiMockPlugin]);
 const { PdfToolbar } = await importBundle("src/components/projectPdf/PdfToolbar.tsx");
 const eventTestPlugin = {
@@ -186,6 +187,17 @@ test("the PDF save menu keeps the two short labels and their distinct save actio
     for (const button of buttons) if (!button.props.disabled) button.props.onClick();
   }
   assert.deepEqual(saves, [true, false, true]);
+});
+
+test("file upload times use the creation minute and never substitute a later edit", () => {
+  const file = {
+    created_date_time: "2026-12-21T09:27:59",
+    last_modified_date_time: "2026-12-22T14:18:00",
+  };
+  assert.equal(formatProjectDocumentUploaded(file), "21.12.26, 09:27");
+  for (const created_date_time of [null, "", "invalid"]) {
+    assert.equal(formatProjectDocumentUploaded({ ...file, created_date_time }), null);
+  }
 });
 
 test("the browser requests only the active site's selected folder, including arbitrary nesting", async t => {

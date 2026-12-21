@@ -92,8 +92,14 @@
 .pp-files-pdf .pp-files-append:enabled:hover { background: #d7e8ff; }
 .pp-files-list button span { flex: 1; overflow-wrap: anywhere; font-weight: 550; }
 .pp-files-list small { display: block; color: #58708c; font-weight: 400; font-size: 11px; margin-top: 2px; }
+.pp-files-list time { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .pp-files .lucide-building-2, .pp-files .lucide-check, .pp-files .lucide-folder { color: #2062a8; }
 .pp-files .lucide-folder { fill: #dcecff; }
 .pp-files .lucide-file-text { color: #d34747; }
 .pp-files-list > [role] { justify-content: center; gap: 6px; text-align: center; padding: 24px 12px; color: #526984; }
 .pp-files-list [role="alert"] button { margin: 6px auto; font-weight: 600; color: #165ea7; }
+
+@media (max-width: 500px) {
+  /* Keep the floating page controls off the file list when the two no longer fit side by side. */
+  .pp-files ~ .pp-pager { display: none; }
+}

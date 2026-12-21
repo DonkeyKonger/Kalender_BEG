@@ -114,7 +114,7 @@ import {
   type ProjectDocumentSort,
   type ProjectDocumentSortKey,
 } from "../lib/projectDocumentSort";
-import { getProjectDocumentKind, triggerBrowserDownload } from "../lib/projectFiles";
+import { formatProjectDocumentUploaded, getProjectDocumentKind, triggerBrowserDownload } from "../lib/projectFiles";
 import { buildMeasurementPositionCatalog, getMeasurementPositionCatalogKey } from "../lib/measurementPositionCatalog";
 import { buildDesktopMeasurementPositionGroups } from "../lib/measurementPositionGroups";
 import { getMeasurementSuggestionAlignment, type MeasurementSuggestionAlignment } from "../lib/measurementSuggestionPlacement";
@@ -3274,7 +3274,7 @@ function ProjectFolderDocumentBrowser({
                     </div>
                   </td>
                   <td>{formatProjectDocumentType(item)}</td>
-                  <td>{formatProjectDocumentUploaded(item)}</td>
+                  <td>{formatProjectDocumentUploaded(item) ?? "-"}</td>
                   <td>
                     <div className="project-document-item-actions">
                       {item.is_folder ? (
@@ -3363,10 +3363,6 @@ function ProjectDocumentSortHeader({
 
 function formatProjectDocumentType(item: ProjectFolderDocumentItem): string {
   return getProjectDocumentTypeLabel(item) ?? "Datei";
-}
-
-function formatProjectDocumentUploaded(item: ProjectFolderDocumentItem): string {
-  return item.created_date_time ? formatDateTime(item.created_date_time) : "-";
 }
 
 function DocumentTypeIcon({ item }: { item: ProjectFolderDocumentItem }) {

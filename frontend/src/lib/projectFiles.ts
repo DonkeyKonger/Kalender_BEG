@@ -48,6 +48,11 @@ export function formatProjectFileSize(size: number | null | undefined): string |
   return formatFileSize(size);
 }
 
+export function formatProjectDocumentUploaded(item: ProjectFolderDocumentItem): string | null {
+  const uploaded = item.created_date_time;
+  return uploaded && Number.isFinite(Date.parse(uploaded)) ? formatGermanDateTimeShort(uploaded) : null;
+}
+
 export function formatProjectDocumentMeta(item: ProjectFolderDocumentItem, options: ProjectDocumentMetaOptions = {}): string {
   const type = getProjectDocumentTypeLabel(item, options.includeFallbackType ?? true);
   const changed = item.last_modified_date_time ? `Geändert ${formatGermanDateTimeShort(item.last_modified_date_time)}` : null;
