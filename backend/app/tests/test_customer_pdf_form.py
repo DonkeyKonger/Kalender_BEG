@@ -15,6 +15,7 @@ from app.models.site_measurement_item import SiteMeasurementBatch
 from app.services.extra_work_pdf_service import ExtraWorkPdfService
 from app.services.measurement_group_pdf import render_group_pdf
 from app.services.measurement_pdf_service import MeasurementPdfService
+from app.services.project_pdf_editor import render_pdf
 from app.tests.test_measurement_groups import INK, create_group, setup_group
 from app.tests.test_measurement_service import create_site, db_session
 
@@ -115,6 +116,15 @@ def test_measurement_customer_fields_for_every_mode_and_origin(origin, mode, sig
             assert reader.get_fields()["customer_place_date"]["/V"] == "Hamburg"
             widget = reader.pages[0]["/Annots"][0].get_object()
             assert widget["/Rect"][1] == (47 if origin == "OFFICE" else 15)
+            fixed = PdfReader(BytesIO(render_pdf(content, [], flatten=True)), strict=True)
+            assert not fixed.get_fields() and len(fixed.pages) == 2
+            assert "Müller" in fixed.pages[0].extract_text()
+            assert "Hamburg" in fixed.pages[0].extract_text()
+            commands = fixed.pages[0].get_contents().get_data()
+            # A translated office sheet must restore the graphics state first.
+            assert commands.startswith(b"q\n")
+            assert b"\nQ\n" in commands.split(b"/BEGField", 1)[0][-48:]
+            assert b"1 0 0 1 136 %d cm /BEGField" % widget["/Rect"][1] in commands
             cached, _ = service.build_batch_pdf(site_id=site.id, batch_id=batch.id, mode=mode)
             assert cached == content
 

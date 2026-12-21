@@ -23,6 +23,7 @@ from pypdf.generic import (
 )
 from reportlab.pdfbase import pdfmetrics
 
+from app.services.customer_pdf_form import measurement_widgets
 from app.services.pdf_invoice import protected_files, verify_embedded_files
 
 
@@ -418,10 +419,17 @@ def _apply_page_layout(
     pages_root[NameObject("/Count")] = NumberObject(len(ordered_pages))
     writer.flattened_pages = ordered_pages
     if deleted_indices:
-        reachable_objects = _collect_reachable_object_ids(writer, deleted_references)
-        for object_index in range(len(writer._objects)):
-            if object_index + 1 not in reachable_objects:
-                writer._objects[object_index] = None
+        _discard_unreachable_objects(writer, deleted_references)
+
+
+def _discard_unreachable_objects(
+    writer: PdfWriter,
+    deleted_references: set[tuple[int, int]],
+) -> None:
+    reachable = _collect_reachable_object_ids(writer, deleted_references)
+    for index in range(len(writer._objects)):
+        if index + 1 not in reachable:
+            writer._objects[index] = None
 
 
 def _prepare_page_deletion(
@@ -715,7 +723,7 @@ def _render_current_annotations(
     geometries: list[_PageGeometry],
 ) -> None:
     if flatten:
-        _ensure_flattening_is_safe(writer)
+        _prepare_fixed_copy(writer)
         _flatten_annotations(writer, annotations, geometries)
     else:
         _add_editable_annotations(writer, annotations, geometries)
@@ -1756,35 +1764,81 @@ def _append_page_content(page: DictionaryObject, stream_reference: Any) -> None:
         page[NameObject("/Contents")] = ArrayObject([raw, stream_reference])
 
 
-def _ensure_flattening_is_safe(document: Any) -> None:
-    for page in document.pages:
-        unsupported: list[str] = []
-        for reference in _page_annotation_references(page):
-            annotation = reference.get_object()
-            subtype = annotation.get("/Subtype") if isinstance(annotation, DictionaryObject) else None
-            # Links are navigation rather than visual markup.  Keeping them as
-            # links is both lossless and preferable to painting an appearance,
-            # which would silently discard their destination/action.
-            if subtype != "/Link":
-                unsupported.append(str(subtype or "unbekannt"))
-        if unsupported:
-            raise _conflict(
-                "Eine feste PDF-Kopie ist nicht möglich, solange fremde PDF-Anmerkungen "
-                "vorhanden sind."
-            )
-    if hasattr(document, "trailer"):
-        root = document.trailer["/Root"].get_object()
-    else:
-        root = document.root_object
-    form = root.get("/AcroForm")
-    if form is not None:
-        form = form.get_object() if hasattr(form, "get_object") else form
-        fields = form.get("/Fields", []) if isinstance(form, DictionaryObject) else []
-        xfa = form.get("/XFA") if isinstance(form, DictionaryObject) else None
-        if fields or xfa is not None:
-            raise _conflict(
-                "Eine feste PDF-Kopie ist nicht möglich, weil das PDF Formularfelder enthält."
-            )
+def _embed_measurement_widgets(
+    writer: PdfWriter,
+    page: DictionaryObject,
+    widgets: list[DictionaryObject],
+) -> None:
+    # Page resources can be shared by multiple sheets. Keep each sheet's
+    # appearances local and retain the original form XObjects (fonts included).
+    resources = DictionaryObject(page["/Resources"]) if "/Resources" in page else DictionaryObject()
+    objects = (
+        DictionaryObject(resources["/XObject"]) if "/XObject" in resources else DictionaryObject()
+    )
+    resources[NameObject("/XObject")] = objects
+    page[NameObject("/Resources")] = resources
+
+    def stream(data: bytes) -> IndirectObject:
+        obj = DecodedStreamObject()
+        obj.set_data(data)
+        return writer._add_object(obj)
+
+    # Office sheets leave a translation active at the end of /Contents.
+    # Widgets are positioned in the original page coordinate system.
+    if "/Contents" in page:
+        original = page.raw_get("/Contents")
+        parts = page["/Contents"] if isinstance(page["/Contents"], ArrayObject) else [original]
+        page[NameObject("/Contents")] = ArrayObject([stream(b"q\n"), *parts, stream(b"\nQ\n")])
+
+    commands = []
+    for widget in widgets:
+        key = _unused_name(objects, "/BEGField")
+        objects[NameObject(key)] = widget["/AP"].raw_get("/N")
+        x, y = widget["/Rect"][:2]
+        commands.append(f"q 1 0 0 1 {_fmt(x)} {_fmt(y)} cm {key} Do Q\n")
+    _append_page_content(page, stream("".join(commands).encode("ascii")))
+
+
+def _prepare_fixed_copy(writer: PdfWriter) -> None:
+    root = writer.root_object
+    try:
+        form = root["/AcroForm"] if "/AcroForm" in root else None
+        remaining = measurement_widgets(writer, form) if form is not None else set()
+        has_widgets = bool(remaining)
+        for page in writer.pages:
+            links = ArrayObject()
+            widgets = []
+            for ref in _page_annotation_references(page):
+                annotation = ref.get_object()
+                if annotation.get("/Subtype") == "/Link":
+                    links.append(ref)
+                elif (
+                    isinstance(ref, IndirectObject)
+                    and ref in remaining
+                    and annotation.get("/P") == page.indirect_reference
+                ):
+                    remaining.remove(ref)
+                    widgets.append(annotation)
+                else:
+                    raise ValueError("Foreign or orphan annotation")
+            if widgets:
+                _embed_measurement_widgets(writer, page, widgets)
+                if links:
+                    page[NameObject("/Annots")] = links
+                else:
+                    del page[NameObject("/Annots")]
+        if remaining:
+            raise ValueError("Missing widget on page")
+        if has_widgets:
+            del root[NameObject("/AcroForm")]
+            # Group parents and child widgets can keep each other alive even
+            # after both the page and the catalog have stopped referencing them.
+            _discard_unreachable_objects(writer, set())
+    except Exception as error:
+        raise _conflict(
+            "Eine feste PDF-Kopie ist nicht möglich. Die PDF enthält fremde Anmerkungen "
+            "oder Formularfelder, die nicht sicher eingebettet werden können."
+        ) from error
 
 
 def _is_signed(reader: PdfReader) -> bool:

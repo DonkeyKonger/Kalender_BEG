@@ -4,10 +4,17 @@ import json
 import pytest
 from fastapi import HTTPException
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, NameObject
+from pypdf.generic import (
+    ArrayObject,
+    DecodedStreamObject,
+    DictionaryObject,
+    NameObject,
+    TextStringObject,
+)
 
 from app.models.enums import UserRole
 from app.services import project_pdf_editor
+from app.services.customer_pdf_form import measurement_customer_form
 from app.services.pdf_invoice import invoice_status
 from app.tests.test_project_pdf_routes import (
     PDF_APPEND_URL,
@@ -198,3 +205,119 @@ def test_removing_page_with_its_own_embedded_file_is_blocked():
     with pytest.raises(HTTPException) as exc:
         project_pdf_editor.render_pdf(buf.getvalue(), [], False, deleted_pages=[1])
     assert exc.value.status_code == 409
+
+
+@pytest.mark.parametrize("already_attached", [False, True])
+def test_invoice_copy_embeds_measurement_fields_and_preserves_original(
+    monkeypatch, already_attached
+):
+    form = measurement_customer_form(blank_pdf(1), 0, place="Lüneburg", name="Müller", y_offset=32)
+    source = example()
+    if already_attached:
+        source = project_pdf_editor.render_pdf_with_attachments(source, [], False, [form], [1, 1])
+        assert (
+            PdfReader(BytesIO(source)).get_fields()["BEG_Anhang_1.customer_name"]["/V"] == "Müller"
+        )
+
+    graph = PdfGraph()
+    graph.get_content = lambda path: (source, "application/pdf")
+    client, *_ = route_client(
+        monkeypatch, UserRole.PROJECT_MANAGER, [], service(graph), stub_split=False
+    )
+    payload = {"etag": graph.etag, "annotations": [printable_annotation(page=2)], "flatten": True}
+    if already_attached:
+        response = client.put(PDF_URL, json=payload)
+    else:
+        files = append_parts(
+            append_metadata(**payload, page_counts=[1, 1]),
+            [("Aufmaß.pdf", form, "application/pdf")],
+        )
+        response = client.put(PDF_APPEND_URL, files=files)
+    assert response.status_code == 200, response.text
+    assert response.json()["item"]["id"] == "copy-1"
+    [(path, data, _, match, none_match)] = graph.puts
+    assert "nested-1:/" in path and match is None and none_match == "*"
+    saved = PdfReader(BytesIO(data), strict=True)
+    assert not saved.get_fields() and b"/Widget" not in data
+    assert "/Annots" not in saved.pages[1]
+    assert "Lüneburg" in saved.pages[1].extract_text() and "Müller" in saved.pages[1].extract_text()
+    assert saved.attachments["factur-x.xml"] == [XML]
+    assert saved.attachments["Anlage.txt"] == [b"delivery"]
+    assert saved.root_object["/Metadata"].get_data() == XMP
+    assert saved.root_object["/AF"][0].get_object()["/EF"]["/F"].get_data() == XML
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "signed",
+        "unexpected_field",
+        "unmatched",
+        "stale",
+        "missing_appearance",
+        "action",
+        "xfa",
+    ],
+)
+def test_unsafe_measurement_copy_never_reaches_storage(monkeypatch, problem):
+    writer = PdfWriter(
+        clone_from=PdfReader(BytesIO(measurement_customer_form(example(), 0, place="Bremen")))
+    )
+    form = writer.root_object["/AcroForm"]
+    place, name, signature = [ref.get_object() for ref in form["/Fields"]]
+    if problem == "signed":
+        signature[NameObject("/V")] = DictionaryObject({NameObject("/Type"): NameObject("/Sig")})
+    elif problem == "unexpected_field":
+        name[NameObject("/TU")] = TextStringObject("Anderes Formular")
+    elif problem == "unmatched":
+        writer.pages[0]["/Annots"].pop()
+    elif problem == "stale":
+        place[NameObject("/V")] = TextStringObject("Hamburg")
+    elif problem == "missing_appearance":
+        del place["/AP"]
+    elif problem == "action":
+        name[NameObject("/AA")] = DictionaryObject()
+    elif problem == "xfa":
+        form[NameObject("/XFA")] = TextStringObject("dynamic form")
+    buf = BytesIO()
+    writer.write(buf)
+    client, storage, *_ = route_client(
+        monkeypatch, UserRole.PROJECT_MANAGER, [], RouteStorage(buf.getvalue()), stub_split=False
+    )
+    response = client.put(PDF_URL, json={"etag": '"current"', "annotations": [], "flatten": True})
+    assert response.status_code == 409
+    if problem == "signed":
+        assert "signiert" in response.json()["detail"].lower()
+    assert [action for action, _ in storage.calls] == ["read"]
+
+
+def test_nested_measurements_keep_separate_values_and_links_when_reordered():
+    first = measurement_customer_form(blank_pdf(1), 0, name="Firma A")
+    writer = PdfWriter(clone_from=PdfReader(BytesIO(first)))
+    writer.add_uri(0, "mailto:office@example.invalid", (2, 2, 47, 38))
+    buf = BytesIO()
+    writer.write(buf)
+    second = measurement_customer_form(blank_pdf(1), 0, name="Firma B", place="Lüneburg")
+    combined = project_pdf_editor.render_pdf_with_attachments(
+        buf.getvalue(), [], False, [second], [1, 1]
+    )
+    fixed = project_pdf_editor.render_pdf_with_attachments(
+        example(),
+        [],
+        True,
+        [combined],
+        [1, 2],
+        page_layout=[
+            {"page": 3, "rotation": 90},
+            {"page": 1, "rotation": 0},
+            {"page": 2, "rotation": 0},
+        ],
+    )
+    reader = PdfReader(BytesIO(fixed), strict=True)
+    assert not reader.get_fields() and b"/Widget" not in fixed
+    assert reader.pages[0].rotation == 90
+    assert "Firma B" in reader.pages[0].extract_text()
+    assert "Firma A" in reader.pages[2].extract_text()
+    [link] = reader.pages[2]["/Annots"]
+    assert link.get_object()["/A"]["/URI"] == "mailto:office@example.invalid"
+    assert reader.attachments["factur-x.xml"] == [XML]
