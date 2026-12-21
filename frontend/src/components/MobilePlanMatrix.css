@@ -179,7 +179,7 @@
 }
 .mp-number {
   flex: none;
-  max-width: 32%;
+  max-width: 6rem;
   padding: 4px 6px;
   font-weight: 720;
   background: color-mix(in srgb, var(--site) 17%, white);
